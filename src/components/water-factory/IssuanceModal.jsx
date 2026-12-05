@@ -37,7 +37,6 @@ export function IssuanceModal({
       const targetItem = sourceTypes.find((t) => t.id === selectedTypeId);
       const itemName = targetItem ? targetItem.name : "Unknown Item";
 
-      // 1. Calculate current available stock to prevent over-issuance
       const totalIntake = (isRolls ? data.intake || [] : data.bagIntake || [])
         .filter((i) =>
           (isRolls ? i.rollTypeId : i.bagTypeId) === selectedTypeId,
@@ -60,16 +59,23 @@ export function IssuanceModal({
 
       const timestampISO = new Date().toISOString();
       const issuanceId = crypto.randomUUID();
-      const auditLogId = crypto.randomUUID();
+      const weightKg = isRolls
+        ? parsedQty * (Number(targetItem?.standardWeightKg) || 0)
+        : undefined;
 
       const newIssuanceRecord = {
         id: issuanceId,
         date: timestampISO.split("T")[0],
         recipient: recipient.trim(),
         itemId: selectedTypeId,
+        ...(isRolls
+          ? { rollTypeId: selectedTypeId, weightKg }
+          : { bagTypeId: selectedTypeId }),
         itemName,
         itemCategory,
         qty: parsedQty,
+        status: "ISSUED_OUT",
+        accepted: false,
         distributionType, // 'sold' or 'free'
         notes: notes.trim(),
         createdAt: timestampISO,
@@ -77,31 +83,13 @@ export function IssuanceModal({
         issuedByUserId: session.id || null,
       };
 
-      // 2. Create corresponding audit log entry for the owner
-      const auditEntry = {
-        id: auditLogId,
-        date: timestampISO,
-        action: `ITEM_ISSUED_${itemCategory.toUpperCase()}`,
-        description: `Manager issued ${parsedQty} units of ${itemName} to ${recipient} [Type: ${distributionType.toUpperCase()}]`,
-        details: {
-          itemId: selectedTypeId,
-          itemName,
-          qty: parsedQty,
-          recipient: recipient.trim(),
-          distributionType,
-          notes: notes.trim(),
-        },
-      };
-
-      // 3. Mutate state: Add to issuance collection AND log to audit trail
       mutate(
         (prev) => ({
           ...prev,
           [collectionKey]: [newIssuanceRecord, ...(prev?.[collectionKey] || [])],
-          auditLog: [auditEntry, ...(prev?.auditLog || [])],
         }),
         `Recorded ${itemCategory} Issuance`,
-        `${parsedQty} ${itemName} given to ${recipient} (${distributionType})`
+        `${parsedQty} ${itemName} given to ${recipient.trim()} (${distributionType})`,
       );
 
       showToast(`Successfully issued and logged to owner audit trail!`);

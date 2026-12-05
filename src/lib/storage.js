@@ -2,6 +2,7 @@ import {
   syncToSupabase,
   fetchFromSupabase,
 } from "./supabaseClient.js";
+import { idbGet, idbSet, idbDelete } from "./indexedDb.js";
 
 export const DEFAULT_EXPENSE_CATEGORIES = [
   "Utilities & Fuel",
@@ -22,6 +23,125 @@ const OFFLINE_VAULT_KEY = "water-app-offline-vault";
 const OFFLINE_USER_KEY = "water-app-offline-user";
 const OFFLINE_PIN_ITERATIONS = 310000;
 const LEGACY_EXPORT_KEY = "water-app-legacy-exported";
+
+const DEDUPED_RECORD_COLLECTIONS = [
+  "rollTypes",
+  "intake",
+  "issuance",
+  "bagTypes",
+  "bagIntake",
+  "bagIssuance",
+  "bagUsage",
+  "productionRuns",
+  "sales",
+  "debtPayments",
+  "expenses",
+  "adminExpenses",
+  "bankDeposits",
+  "adminbankDeposits",
+  "notifications",
+  "auditLog",
+];
+
+function dedupeArray(items, seenKey = "id") {
+  if (!Array.isArray(items)) return [];
+  const seen = new Set();
+  const out = [];
+  for (const item of items) {
+    if (item && typeof item === "object" && item[seenKey] != null) {
+      const k = String(item[seenKey]);
+      if (seen.has(k)) continue;
+      seen.add(k);
+    }
+    out.push(item);
+  }
+  return out;
+}
+
+function getLegacyLocalStorage(key) {
+  try {
+    if (typeof localStorage === "undefined") return null;
+    return localStorage.getItem(key);
+  } catch {
+    return null;
+  }
+}
+
+function removeLegacyLocalStorage(key) {
+  try {
+    if (typeof localStorage !== "undefined") {
+      localStorage.removeItem(key);
+    }
+  } catch {
+    // ignore cleanup failure
+  }
+}
+
+async function readMigratedJson(key) {
+  const existing = await idbGet(key);
+  if (existing !== null && existing !== undefined) {
+    removeLegacyLocalStorage(key);
+    return existing;
+  }
+  const legacyRaw = getLegacyLocalStorage(key);
+  if (!legacyRaw) return null;
+  const parsed = JSON.parse(legacyRaw);
+  await idbSet(key, parsed);
+  removeLegacyLocalStorage(key);
+  return parsed;
+}
+
+async function readMigratedString(key) {
+  const existing = await idbGet(key);
+  if (existing !== null && existing !== undefined) {
+    removeLegacyLocalStorage(key);
+    return existing;
+  }
+  const legacyRaw = getLegacyLocalStorage(key);
+  if (legacyRaw === null || legacyRaw === undefined) return null;
+  await idbSet(key, legacyRaw);
+  removeLegacyLocalStorage(key);
+  return legacyRaw;
+}
+
+function applySyncedMetadataToData(data, updatedMeta) {
+  if (!updatedMeta || !data) return data;
+  const next = { ...data };
+  const recordsMap = updatedMeta.records || updatedMeta;
+
+  for (const collection of DEDUPED_RECORD_COLLECTIONS) {
+    const colMeta = recordsMap?.[collection];
+    if (!colMeta || !Array.isArray(next[collection])) continue;
+    next[collection] = next[collection].map((item) => {
+      if (!item || item.id == null) return item;
+      const ts =
+        colMeta instanceof Map ? colMeta.get(String(item.id)) : colMeta[String(item.id)];
+      return ts ? { ...item, recordUpdatedAt: ts } : item;
+    });
+  }
+
+  if (recordsMap?.machines && next.machineRecordMetadata) {
+    const nextMachineMeta = { ...next.machineRecordMetadata };
+    for (const [name, meta] of Object.entries(nextMachineMeta)) {
+      const id = String(meta?.id || name);
+      const ts =
+        recordsMap.machines instanceof Map
+          ? recordsMap.machines.get(id)
+          : recordsMap.machines[id];
+      if (ts) {
+        nextMachineMeta[name] = { ...meta, recordUpdatedAt: ts };
+      }
+    }
+    next.machineRecordMetadata = nextMachineMeta;
+  }
+
+  if (updatedMeta.settingsUpdatedAt || updatedMeta.organizationSettingsRecordUpdatedAt) {
+    next.organizationSettingsRecordUpdatedAt =
+      updatedMeta.settingsUpdatedAt || updatedMeta.organizationSettingsRecordUpdatedAt;
+  }
+
+  return next;
+}
 
 export function isValidOfflinePin(pin) {
   if (!/^[a-z\d]{6}$/i.test(pin)) return false;
@@ -113,12 +233,11 @@ async function encryptOfflineSnapshot(snapshot, key) {
   };
 }
 
-export function getOfflineAccessProfile() {
-  const userId = localStorage.getItem(OFFLINE_USER_KEY);
+export async function getOfflineAccessProfile() {
+  const userId = await readMigratedString(OFFLINE_USER_KEY);
   if (!userId) return null;
-  const organization = getCachedOrganizationContext(userId);
-  const rawVault = localStorage.getItem(`${OFFLINE_VAULT_KEY}:${userId}`);
-  const vault = rawVault ? JSON.parse(rawVault) : null;
+  const organization = await getCachedOrganizationContext(userId);
+  const vault = await readMigratedJson(`${OFFLINE_VAULT_KEY}:${userId}`);
   return organization && vault?.version === 1
     ? { userId, organization, pending: Boolean(vault.pending) }
     : null;
@@ -152,28 +271,27 @@ export async function enableOfflineAccess(
     },
     key,
   );
-  localStorage.setItem(
-    `${OFFLINE_VAULT_KEY}:${userId}`,
-    JSON.stringify({
-      version: 1,
-      userId,
-      organizationId: organization.id,
-      salt: base64FromBytes(salt),
-      verifier,
-      ...encrypted,
-    }),
-  );
-  cacheOrganizationContext(userId, organization);
-  localStorage.setItem(OFFLINE_USER_KEY, userId);
+  const vaultKey = `${OFFLINE_VAULT_KEY}:${userId}`;
+  await idbSet(vaultKey, {
+    version: 1,
+    userId,
+    organizationId: organization.id,
+    salt: base64FromBytes(salt),
+    verifier,
+    ...encrypted,
+  });
+  removeLegacyLocalStorage(vaultKey);
+  await cacheOrganizationContext(userId, organization);
+  await idbSet(OFFLINE_USER_KEY, userId);
+  removeLegacyLocalStorage(OFFLINE_USER_KEY);
   return key;
 }
 
 export async function unlockOfflineAccess(pin) {
-  const userId = localStorage.getItem(OFFLINE_USER_KEY);
+  const userId = await readMigratedString(OFFLINE_USER_KEY);
   if (!userId) throw new Error("Offline access has not been enabled on this device.");
-  const rawVault = localStorage.getItem(`${OFFLINE_VAULT_KEY}:${userId}`);
-  if (!rawVault) throw new Error("The encrypted offline company data is missing.");
-  const vault = JSON.parse(rawVault);
+  const vault = await readMigratedJson(`${OFFLINE_VAULT_KEY}:${userId}`);
+  if (!vault) throw new Error("The encrypted offline company data is missing.");
   if (vault?.version !== 1 || vault.userId !== userId) {
     throw new Error("The offline vault is invalid. Sign in online to restore access.");
   }
@@ -228,9 +346,8 @@ export async function updateOfflineSnapshot(
   cloudData = null,
 ) {
   const vaultStorageKey = `${OFFLINE_VAULT_KEY}:${userId}`;
-  const rawVault = localStorage.getItem(vaultStorageKey);
-  if (!rawVault || !key) throw new Error("Offline access is not unlocked.");
-  const vault = JSON.parse(rawVault);
+  const vault = await readMigratedJson(vaultStorageKey);
+  if (!vault || !key) throw new Error("Offline access is not unlocked.");
   const encrypted = await encryptOfflineSnapshot(
     {
       userId,
@@ -241,40 +358,42 @@ export async function updateOfflineSnapshot(
     },
     key,
   );
-  localStorage.setItem(
-    vaultStorageKey,
-    JSON.stringify({ ...vault, ...encrypted, pending }),
-  );
+  await idbSet(vaultStorageKey, { ...vault, ...encrypted, pending });
+  removeLegacyLocalStorage(vaultStorageKey);
 }
 
-export function clearOfflineAccess(userId) {
+export async function clearOfflineAccess(userId) {
   if (!userId) return;
-  localStorage.removeItem(`${OFFLINE_VAULT_KEY}:${userId}`);
-  if (localStorage.getItem(OFFLINE_USER_KEY) === userId) {
-    localStorage.removeItem(OFFLINE_USER_KEY);
+  const vaultKey = `${OFFLINE_VAULT_KEY}:${userId}`;
+  await idbDelete(vaultKey);
+  removeLegacyLocalStorage(vaultKey);
+  const currentOfflineUser = await idbGet(OFFLINE_USER_KEY);
+  if (currentOfflineUser === userId) {
+    await idbDelete(OFFLINE_USER_KEY);
   }
+  removeLegacyLocalStorage(OFFLINE_USER_KEY);
 }
 
-export function clearTenantCache(organizationId) {
-  localStorage.removeItem(getTenantStorageKey(organizationId));
+export async function clearTenantCache(organizationId) {
+  const key = getTenantStorageKey(organizationId);
+  await idbDelete(key);
+  removeLegacyLocalStorage(key);
 }
 
-export function cacheOrganizationContext(userId, organization) {
+export async function cacheOrganizationContext(userId, organization) {
   if (!userId || organization?.userId !== userId) {
     throw new Error("The cached company must belong to the signed-in account.");
   }
-  localStorage.setItem(
-    `${TENANT_CONTEXT_KEY}:${userId}`,
-    JSON.stringify(organization),
-  );
+  const key = `${TENANT_CONTEXT_KEY}:${userId}`;
+  await idbSet(key, organization);
+  removeLegacyLocalStorage(key);
 }
 
-export function getCachedOrganizationContext(userId) {
+export async function getCachedOrganizationContext(userId) {
   if (!userId) return null;
-  const raw = localStorage.getItem(`${TENANT_CONTEXT_KEY}:${userId}`);
-  if (!raw) return null;
+  const organization = await readMigratedJson(`${TENANT_CONTEXT_KEY}:${userId}`);
+  if (!organization) return null;
 
-  const organization = JSON.parse(raw);
   const validRoles = ["owner", "manager", "cashier", "driver"];
   if (
     organization?.userId !== userId ||
@@ -291,19 +410,34 @@ export function getCachedOrganizationContext(userId) {
 
 export function getStoredDarkMode() {
   if (typeof window === "undefined") return false;
-  const stored = localStorage.getItem(DARK_MODE_KEY);
-  if (stored !== null) return stored === "true";
+  if (document.documentElement.classList.contains("dark")) return true;
   return window.matchMedia("(prefers-color-scheme: dark)").matches;
 }
 
-export function setStoredDarkMode(enabled) {
-  if (typeof window === "undefined") return;
-  localStorage.setItem(DARK_MODE_KEY, String(enabled));
+export async function loadStoredDarkMode() {
+  if (typeof window === "undefined") return false;
+  const stored = await readMigratedString(DARK_MODE_KEY);
+  const enabled =
+    stored !== null
+      ? String(stored) === "true"
+      : window.matchMedia("(prefers-color-scheme: dark)").matches;
   if (enabled) {
     document.documentElement.classList.add("dark");
   } else {
     document.documentElement.classList.remove("dark");
   }
+  return enabled;
+}
+
+export function setStoredDarkMode(enabled) {
+  if (typeof window === "undefined") return;
+  if (enabled) {
+    document.documentElement.classList.add("dark");
+  } else {
+    document.documentElement.classList.remove("dark");
+  }
+  removeLegacyLocalStorage(DARK_MODE_KEY);
+  void idbSet(DARK_MODE_KEY, String(enabled));
 }
 
 export const emptyData = {
@@ -369,32 +503,39 @@ export function normalizeData(data = {}) {
     ...emptyData,
     ...data,
     rolesConfig: { ...emptyData.rolesConfig, ...(data?.rolesConfig || {}) },
-    expenseCategories: data?.expenseCategories || DEFAULT_EXPENSE_CATEGORIES,
-    machines: data?.machines || emptyData.machines,
+    expenseCategories: Array.isArray(data?.expenseCategories)
+      ? [...data.expenseCategories]
+      : [...DEFAULT_EXPENSE_CATEGORIES],
+    machines: Array.isArray(data?.machines) ? [...new Set(data.machines)] : [],
+    machineRecordMetadata: data?.machineRecordMetadata
+      ? { ...data.machineRecordMetadata }
+      : undefined,
     settings: { ...emptyData.settings, ...(data?.settings || {}) },
     businessDetails: {
       ...emptyData.businessDetails,
       ...(data?.businessDetails || {}),
     },
     users: Array.isArray(data?.users)
-      ? data.users.map(({ password: _password, ...user }) => user)
+      ? dedupeArray(
+          data.users.map(({ password: _password, ...user }) => ({ ...user })),
+        )
       : [],
-    rollTypes: data?.rollTypes || [],
-    intake: data?.intake || [],
-    issuance: data?.issuance || [],
-    bagTypes: data?.bagTypes || [],
-    bagIntake: data?.bagIntake || [],
-    bagIssuance: data?.bagIssuance || [],
-    bagUsage: data?.bagUsage || [],
-    productionRuns: data?.productionRuns || [],
-    sales: data?.sales || [],
-    debtPayments: data?.debtPayments || [],
-    expenses: data?.expenses || [],
-    adminExpenses: data?.adminExpenses || [],
-    bankDeposits: data?.bankDeposits || [],
-    adminbankDeposits: data?.adminbankDeposits || [],
-    notifications: data?.notifications || [],
-    auditLog: data?.auditLog || [],
+    rollTypes: dedupeArray(data?.rollTypes),
+    intake: dedupeArray(data?.intake),
+    issuance: dedupeArray(data?.issuance),
+    bagTypes: dedupeArray(data?.bagTypes),
+    bagIntake: dedupeArray(data?.bagIntake),
+    bagIssuance: dedupeArray(data?.bagIssuance),
+    bagUsage: dedupeArray(data?.bagUsage),
+    productionRuns: dedupeArray(data?.productionRuns),
+    sales: dedupeArray(data?.sales),
+    debtPayments: dedupeArray(data?.debtPayments),
+    expenses: dedupeArray(data?.expenses),
+    adminExpenses: dedupeArray(data?.adminExpenses),
+    bankDeposits: dedupeArray(data?.bankDeposits),
+    adminbankDeposits: dedupeArray(data?.adminbankDeposits),
+    notifications: dedupeArray(data?.notifications),
+    auditLog: dedupeArray(data?.auditLog),
   };
 }
 
@@ -403,10 +544,10 @@ function getTenantStorageKey(organizationId) {
   return `${STORAGE_KEY}:${organizationId}`;
 }
 
-function getTenantCache(organizationId) {
-  const raw = localStorage.getItem(getTenantStorageKey(organizationId));
-  if (!raw) return null;
-  const parsed = JSON.parse(raw);
+async function getTenantCache(organizationId) {
+  const storageKey = getTenantStorageKey(organizationId);
+  const parsed = await readMigratedJson(storageKey);
+  if (!parsed) return null;
   if (parsed?.cacheVersion === 1 && parsed.data) return parsed;
   return {
     cacheVersion: 0,
@@ -416,13 +557,13 @@ function getTenantCache(organizationId) {
   };
 }
 
-export function hasPendingTenantCache(organizationId) {
-  const cache = getTenantCache(organizationId);
+export async function hasPendingTenantCache(organizationId) {
+  const cache = await getTenantCache(organizationId);
   return Boolean(cache?.pending);
 }
 
-export function downloadPendingTenantCache(organizationId) {
-  const cache = getTenantCache(organizationId);
+export async function downloadPendingTenantCache(organizationId) {
+  const cache = await getTenantCache(organizationId);
   if (!cache?.pending) return false;
 
   const backup = {
@@ -440,19 +581,22 @@ export function downloadPendingTenantCache(organizationId) {
   link.download = `water-app-pending-${organizationId}.json`;
   link.click();
   URL.revokeObjectURL(url);
-  localStorage.setItem(`${LEGACY_EXPORT_KEY}:${organizationId}`, "true");
+
+  const exportFlagKey = `${LEGACY_EXPORT_KEY}:${organizationId}`;
+  await idbSet(exportFlagKey, "true");
+  removeLegacyLocalStorage(exportFlagKey);
   return true;
 }
 
-export function hasDownloadedPendingTenantCache(organizationId) {
-  return localStorage.getItem(`${LEGACY_EXPORT_KEY}:${organizationId}`) === "true";
+export async function hasDownloadedPendingTenantCache(organizationId) {
+  const flag = await readMigratedString(`${LEGACY_EXPORT_KEY}:${organizationId}`);
+  return flag === "true";
 }
 
-function readTenantCache(storageKey) {
+async function readTenantCache(storageKey) {
   try {
-    const raw = localStorage.getItem(storageKey);
-    if (!raw) return null;
-    const parsed = JSON.parse(raw);
+    const parsed = await readMigratedJson(storageKey);
+    if (!parsed) return null;
     if (parsed?.cacheVersion === 1 && parsed.data) {
       return {
         data: normalizeData(parsed.data),
@@ -474,27 +618,31 @@ function readTenantCache(storageKey) {
       cloudData: null,
     };
   } catch (error) {
-    console.error("Error reading this company's local data:", error);
+    console.error("Error reading this company's IndexedDB data:", error);
     return null;
   }
 }
 
-function writeTenantCache(storageKey, data, revision, pending, cloudData = data) {
-  localStorage.setItem(
-    storageKey,
-    JSON.stringify({
-      cacheVersion: 1,
-      data,
-      revision,
-      pending,
-      cloudData: cloudData ? normalizeData(cloudData) : null,
-    }),
-  );
+async function writeTenantCache(
+  storageKey,
+  data,
+  revision,
+  pending,
+  cloudData = data,
+) {
+  await idbSet(storageKey, {
+    cacheVersion: 1,
+    data: normalizeData(data),
+    revision,
+    pending,
+    cloudData: cloudData ? normalizeData(cloudData) : null,
+  });
+  removeLegacyLocalStorage(storageKey);
 }
 
 export async function loadData(organization) {
   const tenantStorageKey = getTenantStorageKey(organization?.id);
-  const localCache = readTenantCache(tenantStorageKey);
+  const localCache = await readTenantCache(tenantStorageKey);
 
   if (navigator.onLine) {
     const remoteResult = await fetchFromSupabase(organization);
@@ -508,9 +656,7 @@ export async function loadData(organization) {
         };
       }
       if (localCache?.pending) {
-        if (
-          localCache.cloudData?.tenantRecordBaselineVersion !== 1
-        ) {
+        if (localCache.cloudData?.tenantRecordBaselineVersion !== 1) {
           return {
             data: localCache.data,
             revision: localCache.revision,
@@ -532,18 +678,11 @@ export async function loadData(organization) {
             cloudData: localCache.cloudData,
           };
         }
-        writeTenantCache(
-          tenantStorageKey,
-          localCache.data,
-          syncResult.revision,
-          false,
-          localCache.data,
-        );
         const refreshed = await fetchFromSupabase(organization);
         const syncedData = refreshed.success
           ? normalizeData(refreshed.data)
-          : localCache.data;
-        writeTenantCache(
+          : applySyncedMetadataToData(localCache.data, syncResult.updatedMeta);
+        await writeTenantCache(
           tenantStorageKey,
           syncedData,
           syncResult.revision,
@@ -567,7 +706,7 @@ export async function loadData(organization) {
       }
       if (remoteResult.data) {
         const remoteData = normalizeData(remoteResult.data);
-        writeTenantCache(
+        await writeTenantCache(
           tenantStorageKey,
           remoteData,
           remoteResult.revision,
@@ -581,8 +720,9 @@ export async function loadData(organization) {
           cloudData: remoteData,
         };
       }
+      const freshEmpty = normalizeData(emptyData);
       return {
-        data: normalizeData(emptyData),
+        data: freshEmpty,
         revision: remoteResult.revision,
         syncStatus: "synced",
         cloudData: normalizeData(emptyData),
@@ -628,7 +768,7 @@ export async function refreshData(organization) {
   }
 
   const normalized = normalizeData(result.data);
-  writeTenantCache(
+  await writeTenantCache(
     getTenantStorageKey(organization.id),
     normalized,
     result.revision,
@@ -651,7 +791,7 @@ export async function saveData(
 ) {
   const tenantStorageKey = getTenantStorageKey(organization?.id);
   const normalized = normalizeData(data);
-  const localCache = readTenantCache(tenantStorageKey);
+  const localCache = await readTenantCache(tenantStorageKey);
   const cloudBaseline =
     localCache?.cloudData ??
     (!localCache?.pending ? localCache?.data : null) ??
@@ -671,9 +811,9 @@ export async function saveData(
         cloudBaseline,
       );
       if (localOnly) {
-        clearTenantCache(organization.id);
+        await clearTenantCache(organization.id);
       } else {
-        writeTenantCache(
+        await writeTenantCache(
           tenantStorageKey,
           normalized,
           expectedRevision,
@@ -682,7 +822,7 @@ export async function saveData(
         );
       }
     } else {
-      writeTenantCache(
+      await writeTenantCache(
         tenantStorageKey,
         normalized,
         expectedRevision,
@@ -693,16 +833,11 @@ export async function saveData(
     localSuccess = true;
   } catch (e) {
     localError = e;
-    if (e.name === "QuotaExceededError" || e.code === 22) {
-      console.error(
-        "LocalStorage quota exceeded! Free up space or archive audit logs.",
-      );
-    } else {
-      console.error("LocalStorage write failed:", e);
-    }
+    console.error("IndexedDB write failed:", e);
   }
 
   let syncResult = { success: false, reason: "local_only" };
+  let syncedData = normalized;
   if (localSuccess && navigator.onLine && !localOnly) {
     syncResult = await syncToSupabase(
       normalized,
@@ -711,22 +846,23 @@ export async function saveData(
       cloudBaseline,
     );
     if (syncResult.success) {
-      writeTenantCache(
+      syncedData = applySyncedMetadataToData(normalized, syncResult.updatedMeta);
+      await writeTenantCache(
         tenantStorageKey,
-        normalized,
+        syncedData,
         syncResult.revision,
         false,
-        normalized,
+        syncedData,
       );
       if (offlineKey) {
         await updateOfflineSnapshot(
           organization.userId,
           organization,
-          normalized,
+          syncedData,
           syncResult.revision,
           offlineKey,
           false,
-          normalized,
+          syncedData,
         );
       }
     }
@@ -736,6 +872,7 @@ export async function saveData(
     localSuccess,
     localError,
     syncResult,
+    syncedData,
     revision: syncResult.success ? syncResult.revision : expectedRevision,
   };
 }

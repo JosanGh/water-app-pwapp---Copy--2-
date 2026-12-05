@@ -310,7 +310,7 @@ export function ReportsModule({ data = {}, session = {} }) {
                       <tr key={s.id} className="border-t">
                         <td className="p-2 font-mono">{s.date}</td>
                         <td className="p-2 font-semibold text-blue-900">{drv?.name || "Direct Factory Sale"}</td>
-                        <td className="p-2">{s.customer}</td>
+                        <td className="p-2">{s.customer || s.customerName || "Direct Customer"}</td>
                         <td className="p-2 text-right font-mono">{s.bagsSold}</td>
                         <td className="p-2 text-right font-mono font-bold text-green-800">{fmtGHS(s.totalAmount)}</td>
                       </tr>

@@ -359,7 +359,7 @@ export function SalesModule({ data, mutate, session, showToast }) {
                 <tr key={s.id} className="border-t">
                   <td className="p-2 font-mono">{s.date}</td>
                   <td className="p-2 font-semibold text-[#0B3B45]">
-                    {s.customer}
+                    {s.customer || s.customerName || "Direct Customer"}
                   </td>
                   <td className="p-2 text-gray-600">
                     {d ? d.name : "Direct Gate Sale"}
@@ -377,7 +377,7 @@ export function SalesModule({ data, mutate, session, showToast }) {
                     {fmtGHS(s.totalAmount)}
                   </td>
                   <td className="p-2 uppercase font-semibold text-blue-900">
-                    {s.method}
+                    {s.method || s.paymentMethod || "cash"}
                   </td>
                   <td className="p-2 text-center">
                     <button

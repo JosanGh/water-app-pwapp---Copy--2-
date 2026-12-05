@@ -83,11 +83,9 @@ export function computeFinishedGoods(data = {}) {
 }
 
 export function computeManagerAcceptedRolls(data = {}) {
-  // Support fallback array names in case data is stored under rollIssuance
   const issuanceList = data.issuance || data.rollIssuance || [];
   const productionList = data.productionRuns || data.productions || [];
 
-  // Flexibly capture accepted transfers across all common status keywords
   const acceptedItems = issuanceList.filter((i) => {
     const s = String(
       i.status || i.managerStatus || i.acceptanceStatus || "",
@@ -114,7 +112,6 @@ export function computeManagerAcceptedRolls(data = {}) {
     );
   });
 
-  // Calculate total accepted rolls across all possible object key variations
   const acceptedRollsCount = acceptedItems.reduce((s, i) => {
     const val =
       i.physicalCount ??
@@ -129,7 +126,6 @@ export function computeManagerAcceptedRolls(data = {}) {
     return s + (Number(val) || 0);
   }, 0);
 
-  // Calculate total accepted weight (kg)
   const acceptedKg = acceptedItems.reduce((s, i) => {
     const val =
       i.physicalWeightKg ??
@@ -141,7 +137,6 @@ export function computeManagerAcceptedRolls(data = {}) {
     return s + (Number(val) || 0);
   }, 0);
 
-  // Calculate total rolls used in production across all key variations
   const usedRollsCount = productionList.reduce((s, p) => {
     const val =
       p.rollsUsedCount ??
@@ -156,7 +151,6 @@ export function computeManagerAcceptedRolls(data = {}) {
     return s + (Number(val) || 0);
   }, 0);
 
-  // Calculate total weight (kg) used in production
   const usedKg = productionList.reduce((s, p) => {
     const val =
       p.weightUsedKg ??
@@ -255,8 +249,22 @@ export function computeCashBalance(data = {}) {
     (s, e) => s + (Number(e.amount) || 0),
     0,
   );
+  const adminDeposits = (data.adminbankDeposits || []).reduce(
+    (s, e) => s + (Number(e.amount) || 0),
+    0,
+  );
 
-  return cashSales + debtCash - managerExpenses - adminExpenses - deposits;
+  return (
+    Math.round(
+      (cashSales +
+        debtCash -
+        managerExpenses -
+        adminExpenses -
+        deposits -
+        adminDeposits) *
+        100,
+    ) / 100
+  );
 }
 
 export function computeDailyMetrics(data = {}, targetDate) {

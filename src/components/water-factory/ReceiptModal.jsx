@@ -67,13 +67,13 @@ export function ReceiptModal({ sale, companyName, driversList = [], onClose }) {
             <div className="flex justify-between">
               <span className="text-gray-500">Date/Time:</span>
               <span>
-                {new Date(sale.timestamp || Date.now()).toLocaleString()}
+                {new Date(sale.timestamp || sale.date || Date.now()).toLocaleString()}
               </span>
             </div>
             <div className="flex justify-between">
               <span className="text-gray-500">Customer:</span>
               <span className="font-bold">
-                {sale.customer || "Walk-in Customer"}
+                {sale.customer || sale.customerName || "Walk-in Customer"}
               </span>
             </div>
             <div className="flex justify-between">
@@ -83,7 +83,7 @@ export function ReceiptModal({ sale, companyName, driversList = [], onClose }) {
             <div className="flex justify-between">
               <span className="text-gray-500">Payment Channel:</span>
               <span className="uppercase font-semibold text-blue-800">
-                {sale.method || "CASH"}
+                {sale.method || sale.paymentMethod || "CASH"}
               </span>
             </div>
             <div className="flex justify-between">
@@ -100,7 +100,7 @@ export function ReceiptModal({ sale, companyName, driversList = [], onClose }) {
             <div className="flex justify-between text-left">
               <span>
                 Sachet Water ({sale.bagsSold || 0} bags @{" "}
-                {fmtGHS(sale.pricePerBag || 0)})
+                {fmtGHS(sale.pricePerBag ?? sale.unitPrice ?? 0)})
               </span>
               <span className="font-bold">{fmtGHS(sale.totalAmount || 0)}</span>
             </div>
@@ -121,7 +121,7 @@ export function ReceiptModal({ sale, companyName, driversList = [], onClose }) {
           <div className="pt-1 flex justify-between items-center text-sm font-bold">
             <span>TOTAL PAID:</span>
             <span className="text-base text-green-700">
-              {fmtGHS(sale.amountPaid || sale.totalAmount || 0)}
+              {fmtGHS(sale.amountPaid ?? sale.totalAmount ?? 0)}
             </span>
           </div>
 

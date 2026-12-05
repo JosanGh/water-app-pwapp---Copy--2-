@@ -18,6 +18,7 @@ interface QuickActionModalsProps {
   showToast: (msg: string, type?: ToastTone) => void;
   sessionName?: string;
   sessionId?: string;
+  cashAvailable?: number;
 }
 
 interface ModalFormProps {
@@ -26,6 +27,7 @@ interface ModalFormProps {
   showToast: (msg: string, type?: ToastTone) => void;
   sessionName: string;
   sessionId?: string;
+  cashAvailable?: number;
 }
 
 export function QuickActionModals({
@@ -35,6 +37,7 @@ export function QuickActionModals({
   showToast,
   sessionName = "User",
   sessionId,
+  cashAvailable = 0,
 }: QuickActionModalsProps) {
   if (!modalType) return null;
 
@@ -66,6 +69,7 @@ export function QuickActionModals({
             showToast={showToast}
             sessionName={sessionName}
             sessionId={sessionId}
+            cashAvailable={cashAvailable}
           />
         )}
       </div>
@@ -136,6 +140,17 @@ function ProductionRunModal({
           },
           ...(prev.productionRuns || []),
         ],
+        bagUsage: [
+          {
+            id: uid(),
+            date,
+            qty: bagsUsed,
+            reason: `Production Run - Quick Log (${operator})`,
+            usedBy: sessionName || operator,
+            recordedByUserId: sessionId,
+          },
+          ...(prev.bagUsage || []),
+        ],
       }),
       "Logged Production Run",
       `${produced} bags produced using ${rolls} rolls (${kg} kg)`,
@@ -202,7 +217,6 @@ function ProductionRunModal({
             value={rollsUsed}
             onChange={(e) => {
               setRollsUsed(e.target.value);
-              // auto-estimate 30kg per roll if untouched
               setWeightKg(String(Number(e.target.value) * 30));
             }}
             className="inp mt-1"
@@ -515,17 +529,28 @@ function DepositModal({
   showToast,
   sessionName,
   sessionId,
+  cashAvailable = 0,
 }: ModalFormProps) {
   const [date, setDate] = useState(todayISO());
   const [amount, setAmount] = useState("");
   const [bankName, setBankName] = useState("");
   const [reference, setReference] = useState("");
 
+  const hasCash = Math.round(cashAvailable * 100) > 0;
+
   const handleSubmit = (e: FormEvent<HTMLFormElement>) => {
     e.preventDefault();
     const amt = Number(amount);
     if (!Number.isFinite(amt) || amt <= 0 || !bankName.trim()) {
       showToast("Enter a positive deposit amount", "warn");
+      return;
+    }
+
+    if (!hasCash || Math.round(amt * 100) > Math.round(cashAvailable * 100)) {
+      showToast(
+        `DEPOSIT REJECTED: Deposit (${fmtGHS(amt)}) exceeds cash on hand (${fmtGHS(cashAvailable)})!`,
+        "warn",
+      );
       return;
     }
 
@@ -564,14 +589,25 @@ function DepositModal({
           <Building size={20} />
           <h3 className="font-bold text-base">Record Bank Deposit</h3>
         </div>
-        <button
-          type="button"
-          onClick={onClose}
-          className="text-gray-400 hover:text-gray-600 dark:hover:text-gray-200"
-        >
-          <X size={18} />
-        </button>
+        <div className="flex items-center gap-2">
+          <span className="text-[11px] font-bold text-blue-900 dark:text-cyan-300 bg-blue-100 dark:bg-cyan-950/60 px-2 py-0.5 rounded">
+            Cash on Hand: {fmtGHS(cashAvailable)}
+          </span>
+          <button
+            type="button"
+            onClick={onClose}
+            className="text-gray-400 hover:text-gray-600 dark:hover:text-gray-200"
+          >
+            <X size={18} />
+          </button>
+        </div>
       </div>
+
+      {!hasCash && (
+        <div className="bg-[#FBEAE5] dark:bg-[#2D1619] text-[#C4472F] dark:text-rose-300 p-3 rounded-lg text-xs font-semibold">
+          Bank deposit locked! No cash on hand available. Record cash sales first.
+        </div>
+      )}
 
       <div className="grid grid-cols-2 gap-3 text-xs">
         <div>
@@ -583,6 +619,7 @@ function DepositModal({
             value={date}
             onChange={(e) => setDate(e.target.value)}
             className="inp mt-1"
+            disabled={!hasCash}
             required
           />
         </div>
@@ -592,11 +629,13 @@ function DepositModal({
           </label>
           <input
             type="number"
-            step="1"
-            min="1"
+            step="0.01"
+            min="0.01"
+            max={hasCash ? cashAvailable : undefined}
             value={amount}
             onChange={(e) => setAmount(e.target.value)}
             className="inp mt-1"
+            disabled={!hasCash}
             required
           />
         </div>
@@ -612,6 +651,7 @@ function DepositModal({
             value={bankName}
             onChange={(e) => setBankName(e.target.value)}
             className="inp mt-1"
+            disabled={!hasCash}
             required
           />
         </div>
@@ -624,6 +664,7 @@ function DepositModal({
             value={reference}
             onChange={(e) => setReference(e.target.value)}
             className="inp mt-1"
+            disabled={!hasCash}
             required
           />
         </div>
@@ -637,7 +678,7 @@ function DepositModal({
         >
           Cancel
         </button>
-        <button type="submit" className="btn-primary flex-1">
+        <button type="submit" disabled={!hasCash} className="btn-primary flex-1 disabled:opacity-50">
           Record Bank Deposit
         </button>
       </div>

@@ -606,43 +606,53 @@ export function ProductionModule({
             </tr>
           </thead>
           <tbody>
-            {(data.productionRuns || []).map((r) => (
-              <tr
-                key={r.id}
-                className={`border-t ${r.isInitialBalance ? "bg-amber-50/40" : ""}`}
-              >
-                <td className="p-2 font-mono">{r.date}</td>
-                <td className="p-2 font-semibold text-[#0B3B45]">
-                  {r.operatorName || r.recordedBy}
-                  {r.isInitialBalance && (
-                    <span className="ml-1.5 inline-flex items-center px-1.5 py-0.5 rounded text-[10px] font-medium bg-amber-100 text-amber-800">
-                      Opening Balance
-                    </span>
-                  )}
-                </td>
-                <td className="p-2 text-gray-600">
-                  {r.machineUnit || "Main Machine"}
-                </td>
-                <td className="p-2 text-right font-mono font-bold">
-                  {r.isInitialBalance
-                    ? "N/A"
-                    : `${r.rollsUsedCount || 0} rolls (${r.weightUsedKg} kg)`}
-                </td>
-                <td className="p-2 text-right font-mono">
-                  {r.isInitialBalance ? "N/A" : `${r.bagsUsedQty || "N/A"} pcs`}
-                </td>
-                <td className="p-2 text-right font-mono">{r.actualBags}</td>
-                <td className="p-2 text-right font-mono text-red-600 font-bold">
-                  {r.leakageBags || 0}
-                </td>
-                <td className="p-2 text-right font-mono text-amber-600 font-bold">
-                  {r.freeBags || 0}
-                </td>
-                <td className="p-2 text-right font-mono font-bold text-green-700">
-                  {r.netAvailableBags}
-                </td>
-              </tr>
-            ))}
+            {(data.productionRuns || []).map((r) => {
+              const rollsUsed = r.rollsUsedCount ?? r.rollsUsed ?? 0;
+              const weightKg = r.weightUsedKg ?? r.weightKg ?? 0;
+              const packingUsed = r.bagsUsedQty ?? r.packingBagsUsed;
+              const grossBags = r.actualBags ?? r.bagsProduced ?? 0;
+              const netBags = r.netAvailableBags ?? r.bagsProduced ?? 0;
+
+              return (
+                <tr
+                  key={r.id}
+                  className={`border-t ${r.isInitialBalance ? "bg-amber-50/40" : ""}`}
+                >
+                  <td className="p-2 font-mono">{r.date}</td>
+                  <td className="p-2 font-semibold text-[#0B3B45]">
+                    {r.operatorName || r.operator || r.recordedBy}
+                    {r.isInitialBalance && (
+                      <span className="ml-1.5 inline-flex items-center px-1.5 py-0.5 rounded text-[10px] font-medium bg-amber-100 text-amber-800">
+                        Opening Balance
+                      </span>
+                    )}
+                  </td>
+                  <td className="p-2 text-gray-600">
+                    {r.machineUnit || "Main Machine"}
+                  </td>
+                  <td className="p-2 text-right font-mono font-bold">
+                    {r.isInitialBalance
+                      ? "N/A"
+                      : `${rollsUsed} rolls (${weightKg} kg)`}
+                  </td>
+                  <td className="p-2 text-right font-mono">
+                    {r.isInitialBalance
+                      ? "N/A"
+                      : `${packingUsed ?? "N/A"} pcs`}
+                  </td>
+                  <td className="p-2 text-right font-mono">{grossBags}</td>
+                  <td className="p-2 text-right font-mono text-red-600 font-bold">
+                    {r.leakageBags || 0}
+                  </td>
+                  <td className="p-2 text-right font-mono text-amber-600 font-bold">
+                    {r.freeBags || 0}
+                  </td>
+                  <td className="p-2 text-right font-mono font-bold text-green-700">
+                    {netBags}
+                  </td>
+                </tr>
+              );
+            })}
           </tbody>
         </table>
       </div>

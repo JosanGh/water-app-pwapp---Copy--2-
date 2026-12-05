@@ -12,7 +12,11 @@ import {
   RotateCw,
   PackageCheck,
 } from "lucide-react";
-import { DEFAULT_EXPENSE_CATEGORIES } from "../../lib/storage";
+import {
+  DEFAULT_EXPENSE_CATEGORIES,
+  getStoredDarkMode,
+  setStoredDarkMode,
+} from "../../lib/storage";
 import {
   uid,
   todayISO,
@@ -35,15 +39,50 @@ export function Dashboard({
   mutate,
   session = { name: "User", role: "manager" },
   showToast,
-  darkMode = false,
+  darkMode,
   toggleDarkMode,
   onSwitchRole,
 }) {
-  const isOwner = session?.role === "owner";
-  const finished = useMemo(() => computeFinishedGoods(data), [data]);
-  const managerRolls = useMemo(() => computeManagerAcceptedRolls(data), [data]);
-  const managerBags = useMemo(() => computeManagerAcceptedBags(data), [data]);
-  const cashOnHand = useMemo(() => computeCashBalance(data), [data]);
+  const isOwner = session?.role === "owner" || session?.role === "admin";
+  const finished = useMemo(() => computeFinishedGoods(data || {}), [data]);
+  const managerRolls = useMemo(
+    () => computeManagerAcceptedRolls(data || {}),
+    [data],
+  );
+  const managerBags = useMemo(
+    () => computeManagerAcceptedBags(data || {}),
+    [data],
+  );
+  const cashOnHand = useMemo(() => computeCashBalance(data || {}), [data]);
+  const hasCashOnHand = Math.round(cashOnHand * 100) > 0;
+
+  const [localDarkMode, setLocalDarkMode] = useState(() =>
+    getStoredDarkMode(),
+  );
+  const hasExternalDarkMode = typeof toggleDarkMode === "function";
+  const effectiveDarkMode = hasExternalDarkMode
+    ? Boolean(darkMode)
+    : localDarkMode;
+
+  useEffect(() => {
+    if (!hasExternalDarkMode) {
+      setStoredDarkMode(localDarkMode);
+    }
+  }, [hasExternalDarkMode, localDarkMode]);
+
+  const handleToggleDarkMode = () => {
+    if (hasExternalDarkMode) {
+      toggleDarkMode();
+    } else {
+      setLocalDarkMode((prev) => !prev);
+    }
+  };
+
+  const notify = (msg, tone) => {
+    if (typeof showToast === "function") {
+      showToast(msg, tone);
+    }
+  };
 
   const categories = useMemo(
     () => data?.expenseCategories || DEFAULT_EXPENSE_CATEGORIES || [],
@@ -77,10 +116,9 @@ export function Dashboard({
       setMidnightCountdown(nowInfo.text);
 
       const realToday = todayISO();
-      // Automatic midnight rollover check
       if (realToday !== currentDateStr) {
         setCurrentDateStr(realToday);
-        if (showToast) {
+        if (typeof showToast === "function") {
           showToast(
             `Daily summary rolled over for ${currentDateStr}. Entries remain in history; now showing ${realToday}.`,
             "info",
@@ -102,18 +140,26 @@ export function Dashboard({
   }, [categories, expenseCategory, adminExpenseCategory]);
 
   const totalManagerExpensesGHS = useMemo(
-    () => (data?.expenses || []).reduce((s, e) => s + (e.amount || 0), 0),
+    () =>
+      (data?.expenses || []).reduce(
+        (s, e) => s + (Number(e.amount) || 0),
+        0,
+      ),
     [data?.expenses],
   );
   const totalAdminExpensesGHS = useMemo(
-    () => (data?.adminExpenses || []).reduce((s, e) => s + (e.amount || 0), 0),
+    () =>
+      (data?.adminExpenses || []).reduce(
+        (s, e) => s + (Number(e.amount) || 0),
+        0,
+      ),
     [data?.adminExpenses],
   );
   const totalAllExpensesGHS = totalManagerExpensesGHS + totalAdminExpensesGHS;
 
   const totalManagerBankDepositsGHS = useMemo(
     () =>
-      (data.bankDeposits || []).reduce(
+      (data?.bankDeposits || []).reduce(
         (s, e) => s + (Number(e.amount) || 0),
         0,
       ),
@@ -121,7 +167,7 @@ export function Dashboard({
   );
   const totalAdminBankDepositsGHS = useMemo(
     () =>
-      (data.adminbankDeposits || []).reduce(
+      (data?.adminbankDeposits || []).reduce(
         (s, e) => s + (Number(e.amount) || 0),
         0,
       ),
@@ -133,35 +179,46 @@ export function Dashboard({
   const productionLeakages = useMemo(
     () =>
       (data?.productionRuns || []).reduce(
-        (s, p) => s + (p.leakageBags || 0),
+        (s, p) => s + (Number(p.leakageBags) || 0),
         0,
       ),
     [data?.productionRuns],
   );
   const salesLeakages = useMemo(
-    () => (data?.sales || []).reduce((s, sl) => s + (sl.leakageBags || 0), 0),
+    () =>
+      (data?.sales || []).reduce(
+        (s, sl) => s + (Number(sl.leakageBags) || 0),
+        0,
+      ),
     [data?.sales],
   );
   const totalLeakages = productionLeakages + salesLeakages;
 
   const productionFreeBags = useMemo(
     () =>
-      (data?.productionRuns || []).reduce((s, p) => s + (p.freeBags || 0), 0),
+      (data?.productionRuns || []).reduce(
+        (s, p) => s + (Number(p.freeBags) || 0),
+        0,
+      ),
     [data?.productionRuns],
   );
   const salesFreeBags = useMemo(
-    () => (data?.sales || []).reduce((s, sl) => s + (sl.freeBags || 0), 0),
+    () =>
+      (data?.sales || []).reduce(
+        (s, sl) => s + (Number(sl.freeBags) || 0),
+        0,
+      ),
     [data?.sales],
   );
   const totalFreeGiveaways = productionFreeBags + salesFreeBags;
 
   // Daily & Weekly metrics calculation
   const todayMetric = useMemo(
-    () => computeDailyMetrics(data, currentDateStr),
+    () => computeDailyMetrics(data || {}, currentDateStr),
     [data, currentDateStr],
   );
   const weeklyData = useMemo(
-    () => computeWeeklyMetrics(data, currentDateStr),
+    () => computeWeeklyMetrics(data || {}, currentDateStr),
     [data, currentDateStr],
   );
   const myEntries = useMemo(() => {
@@ -190,31 +247,31 @@ export function Dashboard({
       })),
       ...(data?.productionRuns || []).filter(isOwn).map((entry) => ({
         id: entry.id,
-        date: entry.date,
+        date: entry.date || "",
         kind: "Production",
         detail: `${entry.netAvailableBags ?? entry.bagsProduced ?? entry.actualBags ?? 0} bags produced`,
       })),
       ...(data?.sales || []).filter(isOwn).map((entry) => ({
         id: entry.id,
-        date: entry.date,
+        date: entry.date || "",
         kind: "Sale",
         detail: `${entry.bagsSold || 0} bags · ${fmtGHS(entry.totalAmount || entry.amountPaid || 0)}`,
       })),
       ...(data?.expenses || []).filter(isOwn).map((entry) => ({
         id: entry.id,
-        date: entry.date,
+        date: entry.date || "",
         kind: "Expense",
         detail: `${entry.description} · ${fmtGHS(entry.amount)}`,
       })),
       ...(data?.bankDeposits || []).filter(isOwn).map((entry) => ({
         id: entry.id,
-        date: entry.date,
+        date: entry.date || "",
         kind: "Bank deposit",
         detail: `${entry.bankName} · ${fmtGHS(entry.amount)}`,
       })),
     ];
     return activities
-      .sort((a, b) => String(b.date).localeCompare(String(a.date)))
+      .sort((a, b) => String(b.date || "").localeCompare(String(a.date || "")))
       .slice(0, 15);
   }, [
     data?.auditLog,
@@ -226,10 +283,53 @@ export function Dashboard({
     session?.name,
   ]);
 
+  const openQuickModal = (type) => {
+    if (type === "deposit" && !hasCashOnHand) {
+      return notify(
+        "Bank deposit locked! No cash on hand available. Record cash sales first.",
+        "warn",
+      );
+    }
+    if (type === "sale" && (Number(finished?.availableForSale) || 0) <= 0) {
+      return notify(
+        "Sales locked! Zero sellable sachet bags available in inventory.",
+        "warn",
+      );
+    }
+    if (
+      type === "production" &&
+      ((Number(managerRolls?.rollsCount) || 0) <= 0 ||
+        (Number(managerBags?.remainingBags) || 0) <= 0)
+    ) {
+      return notify(
+        "Production locked! Manager must have accepted rolls and packing bags on the floor.",
+        "warn",
+      );
+    }
+    setActiveModal(type);
+  };
+
   const handleLogExpense = (e) => {
     e.preventDefault();
-    if (Number(expenseAmt) <= 0)
-      return showToast("Enter a positive expense amount!", "warn");
+    const cleanDesc = expenseDesc.trim();
+    if (!cleanDesc) {
+      return notify("Enter an expense description!", "warn");
+    }
+
+    const amt = Number(expenseAmt);
+    if (!Number.isFinite(amt) || amt <= 0) {
+      return notify("Enter a positive expense amount!", "warn");
+    }
+
+    if (
+      !hasCashOnHand ||
+      Math.round(amt * 100) > Math.round(cashOnHand * 100)
+    ) {
+      return notify(
+        `EXPENSE REJECTED: Amount (${fmtGHS(amt)}) exceeds cash on hand (${fmtGHS(cashOnHand)})!`,
+        "warn",
+      );
+    }
 
     mutate(
       (prev) => ({
@@ -239,8 +339,8 @@ export function Dashboard({
             id: uid(),
             date: todayISO(),
             category: expenseCategory,
-            description: expenseDesc,
-            amount: Number(expenseAmt),
+            description: cleanDesc,
+            amount: amt,
             recordedBy: session?.name || "Manager",
             recordedByUserId: session?.id,
           },
@@ -248,18 +348,35 @@ export function Dashboard({
         ],
       }),
       "Logged Expense",
-      `GH₵ ${expenseAmt} [${expenseCategory}] for ${expenseDesc}`,
+      `GH₵ ${amt} [${expenseCategory}] for ${cleanDesc}`,
     );
 
     setExpenseDesc("");
     setExpenseAmt("");
-    showToast("Manager Expense Recorded!");
+    notify("Manager Expense Recorded!");
   };
 
   const handleLogAdminExpense = (e) => {
     e.preventDefault();
-    if (Number(adminExpenseAmt) <= 0)
-      return showToast("Enter a positive expense amount!", "warn");
+    const cleanDesc = adminExpenseDesc.trim();
+    if (!cleanDesc) {
+      return notify("Enter an expense description!", "warn");
+    }
+
+    const amt = Number(adminExpenseAmt);
+    if (!Number.isFinite(amt) || amt <= 0) {
+      return notify("Enter a positive expense amount!", "warn");
+    }
+
+    if (
+      !hasCashOnHand ||
+      Math.round(amt * 100) > Math.round(cashOnHand * 100)
+    ) {
+      return notify(
+        `EXPENSE REJECTED: Amount (${fmtGHS(amt)}) exceeds cash on hand (${fmtGHS(cashOnHand)})!`,
+        "warn",
+      );
+    }
 
     mutate(
       (prev) => ({
@@ -269,8 +386,8 @@ export function Dashboard({
             id: uid(),
             date: todayISO(),
             category: adminExpenseCategory,
-            description: adminExpenseDesc,
-            amount: Number(adminExpenseAmt),
+            description: cleanDesc,
+            amount: amt,
             recordedBy: session?.name || "Admin",
             recordedByUserId: session?.id,
           },
@@ -278,20 +395,20 @@ export function Dashboard({
         ],
       }),
       "Logged Admin Expense",
-      `GH₵ ${adminExpenseAmt} [${adminExpenseCategory}] for ${adminExpenseDesc}`,
+      `GH₵ ${amt} [${adminExpenseCategory}] for ${cleanDesc}`,
     );
 
     setAdminExpenseDesc("");
     setAdminExpenseAmt("");
-    showToast("Admin Expense Recorded!");
+    notify("Admin Expense Recorded!");
   };
 
   const allTimeRollIntakePcs = useMemo(
-    () => (data?.intake || []).reduce((s, i) => s + (i.qty || 0), 0),
+    () => (data?.intake || []).reduce((s, i) => s + (Number(i.qty) || 0), 0),
     [data?.intake],
   );
   const allTimeRollIssuancePcs = useMemo(
-    () => (data?.issuance || []).reduce((s, i) => s + (i.qty || 0), 0),
+    () => (data?.issuance || []).reduce((s, i) => s + (Number(i.qty) || 0), 0),
     [data?.issuance],
   );
   const ownerRollBalancePcs = Math.max(
@@ -300,11 +417,16 @@ export function Dashboard({
   );
 
   const allTimeRollIntakeKg = useMemo(
-    () => (data?.intake || []).reduce((s, i) => s + (i.weightKg || 0), 0),
+    () =>
+      (data?.intake || []).reduce((s, i) => s + (Number(i.weightKg) || 0), 0),
     [data?.intake],
   );
   const allTimeRollIssuanceKg = useMemo(
-    () => (data?.issuance || []).reduce((s, i) => s + (i.weightKg || 0), 0),
+    () =>
+      (data?.issuance || []).reduce(
+        (s, i) => s + (Number(i.weightKg) || 0),
+        0,
+      ),
     [data?.issuance],
   );
   const ownerRollBalanceKg = Math.max(
@@ -313,11 +435,13 @@ export function Dashboard({
   );
 
   const allTimeBagIntakeQty = useMemo(
-    () => (data?.bagIntake || []).reduce((s, i) => s + (i.qty || 0), 0),
+    () =>
+      (data?.bagIntake || []).reduce((s, i) => s + (Number(i.qty) || 0), 0),
     [data?.bagIntake],
   );
   const allTimeBagIssuanceQty = useMemo(
-    () => (data?.bagIssuance || []).reduce((s, i) => s + (i.qty || 0), 0),
+    () =>
+      (data?.bagIssuance || []).reduce((s, i) => s + (Number(i.qty) || 0), 0),
     [data?.bagIssuance],
   );
   const ownerBagBalanceQty = Math.max(
@@ -379,7 +503,7 @@ export function Dashboard({
 
     list.forEach((e) => {
       const cat = e.category || "Miscellaneous Expenses";
-      totals[cat] = (totals[cat] || 0) + (e.amount || 0);
+      totals[cat] = (totals[cat] || 0) + (Number(e.amount) || 0);
     });
 
     return totals;
@@ -415,10 +539,9 @@ export function Dashboard({
 
         {/* Action Controls & Dark Mode Toggle */}
         <div className="flex flex-wrap items-center gap-2 self-start sm:self-auto">
-          {/* Quick Action Buttons */}
           <button
             type="button"
-            onClick={() => setActiveModal("production")}
+            onClick={() => openQuickModal("production")}
             className="btn-primary text-xs py-2 px-3 bg-[#1C8C9E] hover:bg-[#157280] dark:bg-[#1C8C9E]"
           >
             <PlusCircle size={14} />
@@ -427,7 +550,7 @@ export function Dashboard({
 
           <button
             type="button"
-            onClick={() => setActiveModal("sale")}
+            onClick={() => openQuickModal("sale")}
             className="btn-primary text-xs py-2 px-3 bg-[#2A6E4A] hover:bg-[#205539] dark:bg-[#2A6E4A]"
           >
             <DollarSign size={14} />
@@ -436,13 +559,12 @@ export function Dashboard({
 
           <button
             type="button"
-            onClick={() => setActiveModal("deposit")}
+            onClick={() => openQuickModal("deposit")}
             className="btn-secondary text-xs py-2 px-3"
           >
             <span>+ Bank Deposit</span>
           </button>
 
-          {/* Role Switcher */}
           {onSwitchRole && (
             <button
               type="button"
@@ -457,15 +579,18 @@ export function Dashboard({
             </button>
           )}
 
-          {/* Dark Mode Toggle Button */}
           <button
             type="button"
-            onClick={toggleDarkMode}
+            onClick={handleToggleDarkMode}
             aria-label="Toggle dark mode"
-            title={darkMode ? "Switch to Light Mode" : "Switch to Dark Mode"}
+            title={
+              effectiveDarkMode
+                ? "Switch to Light Mode"
+                : "Switch to Dark Mode"
+            }
             className="p-2 rounded-xl border border-gray-200 dark:border-gray-700 bg-gray-50 dark:bg-[#1A262B] text-gray-700 dark:text-amber-400 hover:bg-gray-100 dark:hover:bg-[#23353D] transition-all cursor-pointer"
           >
-            {darkMode ? <Sun size={18} /> : <Moon size={18} />}
+            {effectiveDarkMode ? <Sun size={18} /> : <Moon size={18} />}
           </button>
         </div>
       </div>
@@ -498,7 +623,7 @@ export function Dashboard({
         />
       </div>
 
-      {/* MANAGER FLOOR OPERATIONAL SUMMARY (Directly fulfills user request) */}
+      {/* MANAGER FLOOR OPERATIONAL SUMMARY */}
       <div className="bg-white dark:bg-[#121E23] p-4 sm:p-5 rounded-2xl border border-[#DDE3DA] dark:border-[#233840] shadow-xs space-y-4 transition-colors">
         <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2 border-b border-gray-100 dark:border-gray-800 pb-2.5">
           <div>
@@ -516,16 +641,7 @@ export function Dashboard({
           </span>
         </div>
 
-        {/* Floor Operation Accounting Grid: Explicitly displays:
-            - Total rolls to manager
-            - Total roll used
-            - Total rolls remaining
-            - Total packing bags to manager
-            - Packing bags used
-            - Total packing bags remaining
-            - Plus expenses, leakages, giveaways, bank deposits */}
         <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-6 gap-3">
-          {/* 1. Total rolls to manager */}
           <div className="p-3 rounded-xl bg-[#F7F8F5] dark:bg-[#18262C] border border-[#EDEFEA] dark:border-[#263A42]">
             <p className="text-[10px] font-semibold text-gray-500 dark:text-gray-400 uppercase">
               Total Rolls to Manager
@@ -538,7 +654,6 @@ export function Dashboard({
             </p>
           </div>
 
-          {/* 2. Total roll used */}
           <div className="p-3 rounded-xl bg-[#F7F8F5] dark:bg-[#18262C] border border-[#EDEFEA] dark:border-[#263A42]">
             <p className="text-[10px] font-semibold text-gray-500 dark:text-gray-400 uppercase">
               Total Roll Used
@@ -551,7 +666,6 @@ export function Dashboard({
             </p>
           </div>
 
-          {/* 3. Total rolls remaining */}
           <div className="p-3 rounded-xl bg-teal-50 dark:bg-[#102B33] border border-teal-200 dark:border-[#1E434D]">
             <p className="text-[10px] font-semibold text-teal-800 dark:text-teal-300 uppercase">
               Rolls Remaining
@@ -564,7 +678,6 @@ export function Dashboard({
             </p>
           </div>
 
-          {/* 4. Total packing bags to manager */}
           <div className="p-3 rounded-xl bg-[#F7F8F5] dark:bg-[#18262C] border border-[#EDEFEA] dark:border-[#263A42]">
             <p className="text-[10px] font-semibold text-gray-500 dark:text-gray-400 uppercase">
               Total Packing Bags
@@ -577,7 +690,6 @@ export function Dashboard({
             </p>
           </div>
 
-          {/* 5. Packing bags used */}
           <div className="p-3 rounded-xl bg-[#F7F8F5] dark:bg-[#18262C] border border-[#EDEFEA] dark:border-[#263A42]">
             <p className="text-[10px] font-semibold text-gray-500 dark:text-gray-400 uppercase">
               Packing Bags Used
@@ -590,7 +702,6 @@ export function Dashboard({
             </p>
           </div>
 
-          {/* 6. Packing bags remaining */}
           <div className="p-3 rounded-xl bg-amber-50 dark:bg-[#2B2312] border border-amber-200 dark:border-[#4B3B1E]">
             <p className="text-[10px] font-semibold text-amber-800 dark:text-amber-300 uppercase">
               Packing Bags Remaining
@@ -604,7 +715,6 @@ export function Dashboard({
           </div>
         </div>
 
-        {/* Secondary Operational Flow Row: Expenses, Leakages, Free Giveaways & Bank Deposits */}
         <div className="grid grid-cols-2 sm:grid-cols-4 gap-3 pt-2">
           <div className="p-3 rounded-xl bg-[#FBEAE5] dark:bg-[#2D1619] border border-[#EFC3B7] dark:border-[#54242A]">
             <p className="text-[11px] font-semibold text-[#C4472F] dark:text-rose-400 uppercase">
@@ -647,7 +757,7 @@ export function Dashboard({
               Total Bank Deposit
             </p>
             <p className="text-sm font-mono font-bold text-[#0B3B45] dark:text-teal-200 mt-1">
-              {fmtGHS(totalAllBankDepositsGHS, 0)}
+              {fmtGHS(totalAllBankDepositsGHS)}
             </p>
             <p className="text-[10px] text-teal-700 dark:text-teal-400 font-mono">
               Money to Bank
@@ -751,7 +861,7 @@ export function Dashboard({
         totalExpenses={totalAllExpensesGHS}
       />
 
-      {/* DAILY AND WEEKLY PRODUCTION & SALES (Automated Midnight Rollover & Day & Date Tracking) */}
+      {/* DAILY AND WEEKLY PRODUCTION & SALES */}
       <DailyWeeklySection
         todayMetric={todayMetric}
         weeklyData={weeklyData}
@@ -840,63 +950,76 @@ export function Dashboard({
 
           <div className="grid lg:grid-cols-3 gap-4">
             <div className="lg:col-span-1 bg-white dark:bg-[#121E23] p-5 rounded-2xl border border-[#DDE3DA] dark:border-[#233840] space-y-3 shadow-xs">
-              <div className="flex items-center gap-2">
-                <ShieldCheck
-                  className="text-[#0B3B45] dark:text-cyan-400"
-                  size={20}
-                />
-                <p className="font-bold text-[#0B3B45] dark:text-[#E2E8F0]">
-                  Log Categorized Admin Expense
-                </p>
+              <div className="flex items-center justify-between gap-2">
+                <div className="flex items-center gap-2">
+                  <ShieldCheck
+                    className="text-[#0B3B45] dark:text-cyan-400"
+                    size={20}
+                  />
+                  <p className="font-bold text-[#0B3B45] dark:text-[#E2E8F0]">
+                    Log Categorized Admin Expense
+                  </p>
+                </div>
+                <span className="text-[11px] font-bold text-blue-900 dark:text-cyan-300 bg-blue-100 dark:bg-cyan-950/60 px-2 py-0.5 rounded">
+                  Cash: {fmtGHS(cashOnHand)}
+                </span>
               </div>
-              <form onSubmit={handleLogAdminExpense} className="space-y-3">
-                <div>
-                  <label className="text-xs font-semibold text-gray-500 dark:text-gray-400">
-                    Expense Category
-                  </label>
-                  <select
-                    value={adminExpenseCategory}
-                    onChange={(e) => setAdminExpenseCategory(e.target.value)}
-                    className="inp mt-1"
-                  >
-                    {categories.map((c) => (
-                      <option key={c} value={c}>
-                        {c}
-                      </option>
-                    ))}
-                  </select>
+              {!hasCashOnHand ? (
+                <div className="bg-[#FBEAE5] dark:bg-[#2D1619] text-[#C4472F] dark:text-rose-300 p-3 rounded-lg text-xs font-semibold">
+                  Expense logging locked! No cash on hand available. Record cash
+                  sales first.
                 </div>
-                <div>
-                  <label className="text-xs font-semibold text-gray-500 dark:text-gray-400">
-                    Expense Description
-                  </label>
-                  <input
-                    value={adminExpenseDesc}
-                    onChange={(e) => setAdminExpenseDesc(e.target.value)}
-                    placeholder="e.g. Executive travel / GRA Tax"
-                    className="inp mt-1"
-                    required
-                  />
-                </div>
-                <div>
-                  <label className="text-xs font-semibold text-gray-500 dark:text-gray-400">
-                    Amount (GH₵)
-                  </label>
-                  <input
-                    type="number"
-                    min="0.01"
-                    step="0.01"
-                    value={adminExpenseAmt}
-                    onChange={(e) => setAdminExpenseAmt(e.target.value)}
-                    placeholder="e.g. 500"
-                    className="inp mt-1"
-                    required
-                  />
-                </div>
-                <button type="submit" className="btn-primary w-full">
-                  Record Admin Expense
-                </button>
-              </form>
+              ) : (
+                <form onSubmit={handleLogAdminExpense} className="space-y-3">
+                  <div>
+                    <label className="text-xs font-semibold text-gray-500 dark:text-gray-400">
+                      Expense Category
+                    </label>
+                    <select
+                      value={adminExpenseCategory}
+                      onChange={(e) => setAdminExpenseCategory(e.target.value)}
+                      className="inp mt-1"
+                    >
+                      {categories.map((c) => (
+                        <option key={c} value={c}>
+                          {c}
+                        </option>
+                      ))}
+                    </select>
+                  </div>
+                  <div>
+                    <label className="text-xs font-semibold text-gray-500 dark:text-gray-400">
+                      Expense Description
+                    </label>
+                    <input
+                      value={adminExpenseDesc}
+                      onChange={(e) => setAdminExpenseDesc(e.target.value)}
+                      placeholder="e.g. Executive travel / GRA Tax"
+                      className="inp mt-1"
+                      required
+                    />
+                  </div>
+                  <div>
+                    <label className="text-xs font-semibold text-gray-500 dark:text-gray-400">
+                      Amount (GH₵)
+                    </label>
+                    <input
+                      type="number"
+                      min="0.01"
+                      step="0.01"
+                      max={cashOnHand}
+                      value={adminExpenseAmt}
+                      onChange={(e) => setAdminExpenseAmt(e.target.value)}
+                      placeholder="e.g. 500"
+                      className="inp mt-1"
+                      required
+                    />
+                  </div>
+                  <button type="submit" className="btn-primary w-full">
+                    Record Admin Expense
+                  </button>
+                </form>
+              )}
             </div>
 
             <div className="lg:col-span-2 bg-white dark:bg-[#121E23] p-5 rounded-2xl border border-[#DDE3DA] dark:border-[#233840] space-y-3 shadow-xs">
@@ -947,22 +1070,22 @@ export function Dashboard({
                         type: "Manager",
                       })),
                     ]
-                      .sort(
-                        (a, b) =>
-                          new Date(b.date).getTime() -
-                          new Date(a.date).getTime(),
+                      .sort((a, b) =>
+                        String(b.date || "").localeCompare(
+                          String(a.date || ""),
+                        ),
                       )
-                      .map((e) => (
+                      .map((e, idx) => (
                         <tr
-                          key={e.id}
+                          key={`${e.type}-${e.id || idx}`}
                           className="hover:bg-gray-50 dark:hover:bg-[#192A30] transition-colors"
                         >
-                          <td className="p-2 font-mono">{e.date}</td>
+                          <td className="p-2 font-mono">{e.date || "—"}</td>
                           <td className="p-2 font-semibold text-blue-900 dark:text-blue-300">
                             {e.category || "General"}
                           </td>
                           <td className="p-2 font-semibold text-gray-700 dark:text-gray-300">
-                            {e.recordedBy}
+                            {e.recordedBy || "—"}
                           </td>
                           <td className="p-2 text-gray-600 dark:text-gray-300">
                             {e.description}
@@ -980,66 +1103,78 @@ export function Dashboard({
         </div>
       ) : (
         <div className="space-y-4">
-          <form
-            onSubmit={handleLogExpense}
-            className="bg-white dark:bg-[#121E23] p-5 rounded-2xl border border-[#DDE3DA] dark:border-[#233840] space-y-3 max-w-lg shadow-xs"
-          >
-            <div className="flex items-center gap-2">
-              <DollarSign
-                className="text-[#0B3B45] dark:text-cyan-400"
-                size={18}
-              />
-              <p className="font-bold text-[#0B3B45] dark:text-[#E2E8F0]">
-                Record Operational Expense (Manager Entry)
-              </p>
+          <div className="bg-white dark:bg-[#121E23] p-5 rounded-2xl border border-[#DDE3DA] dark:border-[#233840] space-y-3 max-w-lg shadow-xs">
+            <div className="flex items-center justify-between gap-2">
+              <div className="flex items-center gap-2">
+                <DollarSign
+                  className="text-[#0B3B45] dark:text-cyan-400"
+                  size={18}
+                />
+                <p className="font-bold text-[#0B3B45] dark:text-[#E2E8F0]">
+                  Record Operational Expense (Manager Entry)
+                </p>
+              </div>
+              <span className="text-[11px] font-bold text-blue-900 dark:text-cyan-300 bg-blue-100 dark:bg-cyan-950/60 px-2 py-0.5 rounded">
+                Cash: {fmtGHS(cashOnHand)}
+              </span>
             </div>
-            <div>
-              <label className="text-xs font-semibold text-gray-500 dark:text-gray-400">
-                Select Expense Category
-              </label>
-              <select
-                value={expenseCategory}
-                onChange={(e) => setExpenseCategory(e.target.value)}
-                className="inp mt-1"
-              >
-                {categories.map((c) => (
-                  <option key={c} value={c}>
-                    {c}
-                  </option>
-                ))}
-              </select>
-            </div>
-            <div>
-              <label className="text-xs font-semibold text-gray-500 dark:text-gray-400">
-                Expense Description
-              </label>
-              <input
-                value={expenseDesc}
-                onChange={(e) => setExpenseDesc(e.target.value)}
-                placeholder="e.g. Factory fuel / generator maintenance"
-                className="inp mt-1"
-                required
-              />
-            </div>
-            <div>
-              <label className="text-xs font-semibold text-gray-500 dark:text-gray-400">
-                Amount (GH₵)
-              </label>
-              <input
-                type="number"
-                min="0.01"
-                step="0.01"
-                value={expenseAmt}
-                onChange={(e) => setExpenseAmt(e.target.value)}
-                placeholder="e.g. 150"
-                className="inp mt-1"
-                required
-              />
-            </div>
-            <button type="submit" className="btn-primary w-full">
-              Log Categorized Expense
-            </button>
-          </form>
+            {!hasCashOnHand ? (
+              <div className="bg-[#FBEAE5] dark:bg-[#2D1619] text-[#C4472F] dark:text-rose-300 p-3 rounded-lg text-xs font-semibold">
+                Expense logging locked! No cash on hand available. Record cash
+                sales first.
+              </div>
+            ) : (
+              <form onSubmit={handleLogExpense} className="space-y-3">
+                <div>
+                  <label className="text-xs font-semibold text-gray-500 dark:text-gray-400">
+                    Select Expense Category
+                  </label>
+                  <select
+                    value={expenseCategory}
+                    onChange={(e) => setExpenseCategory(e.target.value)}
+                    className="inp mt-1"
+                  >
+                    {categories.map((c) => (
+                      <option key={c} value={c}>
+                        {c}
+                      </option>
+                    ))}
+                  </select>
+                </div>
+                <div>
+                  <label className="text-xs font-semibold text-gray-500 dark:text-gray-400">
+                    Expense Description
+                  </label>
+                  <input
+                    value={expenseDesc}
+                    onChange={(e) => setExpenseDesc(e.target.value)}
+                    placeholder="e.g. Factory fuel / generator maintenance"
+                    className="inp mt-1"
+                    required
+                  />
+                </div>
+                <div>
+                  <label className="text-xs font-semibold text-gray-500 dark:text-gray-400">
+                    Amount (GH₵)
+                  </label>
+                  <input
+                    type="number"
+                    min="0.01"
+                    step="0.01"
+                    max={cashOnHand}
+                    value={expenseAmt}
+                    onChange={(e) => setExpenseAmt(e.target.value)}
+                    placeholder="e.g. 150"
+                    className="inp mt-1"
+                    required
+                  />
+                </div>
+                <button type="submit" className="btn-primary w-full">
+                  Log Categorized Expense
+                </button>
+              </form>
+            )}
+          </div>
           <section className="bg-white dark:bg-[#121E23] p-5 rounded-2xl border border-[#DDE3DA] dark:border-[#233840] max-w-lg">
             <h2 className="font-bold text-[#0B3B45] dark:text-[#E2E8F0] mb-3">
               My recent entries
@@ -1050,9 +1185,9 @@ export function Dashboard({
               </p>
             ) : (
               <ul className="space-y-2">
-                {myEntries.map((entry) => (
+                {myEntries.map((entry, idx) => (
                   <li
-                    key={`${entry.kind}-${entry.id}`}
+                    key={`${entry.kind}-${entry.id || idx}`}
                     className="border-b border-gray-100 dark:border-gray-800 pb-2 last:border-0"
                   >
                     <div className="flex justify-between gap-3 text-xs">
@@ -1060,7 +1195,7 @@ export function Dashboard({
                         {entry.kind}
                       </strong>
                       <span className="font-mono text-gray-500">
-                        {entry.date}
+                        {entry.date || "—"}
                       </span>
                     </div>
                     <p className="text-xs text-gray-600 dark:text-gray-300 mt-1">
@@ -1082,6 +1217,11 @@ export function Dashboard({
         showToast={showToast}
         sessionName={session?.name}
         sessionId={session?.id}
+        cashAvailable={cashOnHand}
+        availableForSale={finished.availableForSale}
+        availableRolls={managerRolls.rollsCount}
+        availablePackingBags={managerBags.remainingBags}
+        defaultPricePerBag={data?.settings?.pricePerBag || 0}
       />
     </div>
   );

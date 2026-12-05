@@ -270,19 +270,21 @@ const MAX_TENANT_SYNC_CHANGES = 10000;
 const TENANT_SYNC_BATCH_SIZE = 1000;
 const MAX_TENANT_SYNC_PAYLOAD_BYTES = 7 * 1024 * 1024;
 
-const emptyRecordData = {
-  businessDetails: {},
-  settings: {},
-  expenseCategories: [],
-  rollTypes: [],
-  machines: [],
-  ...Object.fromEntries(
-    RECORD_COLLECTIONS.filter((collection) => collection !== "machines").map(
-      (collection) => [collection, []],
+function createEmptyRecordData() {
+  return {
+    businessDetails: {},
+    settings: {},
+    expenseCategories: [],
+    rollTypes: [],
+    machines: [],
+    ...Object.fromEntries(
+      RECORD_COLLECTIONS.filter((collection) => collection !== "machines").map(
+        (collection) => [collection, []],
+      ),
     ),
-  ),
-  users: [],
-};
+    users: [],
+  };
+}
 
 function recordCollectionItems(data, collection) {
   if (collection === "machines") {
@@ -293,6 +295,53 @@ function recordCollectionItems(data, collection) {
     }));
   }
   return Array.isArray(data?.[collection]) ? data[collection] : [];
+}
+
+export function applySyncedMetadata(data, updatedMeta) {
+  if (!data || !updatedMeta || typeof updatedMeta !== "object") return data;
+  const next = { ...data };
+
+  const settingsMeta = updatedMeta["organizationSettings:main"];
+  if (settingsMeta?.recordUpdatedAt) {
+    next.organizationSettingsRecordUpdatedAt = settingsMeta.recordUpdatedAt;
+  }
+
+  for (const collection of RECORD_COLLECTIONS) {
+    if (collection === "machines") {
+      if (Array.isArray(next.machines)) {
+        const nextMachineMeta = { ...(next.machineRecordMetadata || {}) };
+        for (const name of next.machines) {
+          const id = nextMachineMeta[String(name)]?.id || String(name);
+          const meta = updatedMeta[`machines:${id}`];
+          if (meta) {
+            nextMachineMeta[String(name)] = {
+              ...nextMachineMeta[String(name)],
+              id,
+              createdByUserId: meta.createdByUserId,
+              recordUpdatedAt: meta.recordUpdatedAt,
+            };
+          }
+        }
+        next.machineRecordMetadata = nextMachineMeta;
+      }
+      continue;
+    }
+
+    if (Array.isArray(next[collection])) {
+      next[collection] = next[collection].map((item) => {
+        const meta = updatedMeta[`${collection}:${String(item?.id)}`];
+        return meta
+          ? {
+              ...item,
+              createdByUserId: meta.createdByUserId ?? item.createdByUserId,
+              recordUpdatedAt: meta.recordUpdatedAt,
+            }
+          : item;
+      });
+    }
+  }
+
+  return next;
 }
 
 export function buildOrganizationRecordChanges(
@@ -392,9 +441,11 @@ export async function fetchFromSupabase(organization) {
     return { success: false, error: migrationError };
   }
 
-  const tenantData = { ...emptyRecordData };
+  const tenantData = createEmptyRecordData();
   tenantData.machineRecordMetadata = {};
   tenantData.tenantRecordBaselineVersion = 1;
+  const seenMachines = new Set();
+  const seenRecordIds = new Map();
   const users = [];
   let offset = 0;
   const pageSize = 1000;
@@ -416,18 +467,29 @@ export async function fetchFromSupabase(organization) {
         Object.assign(tenantData, row.data);
         tenantData.organizationSettingsRecordUpdatedAt = row.updated_at;
       } else if (row.collection === "machines") {
-        tenantData.machines.push(row.data.name || row.record_id);
-        tenantData.machineRecordMetadata[row.data.name || row.record_id] = {
+        const machineName = row.data.name || row.record_id;
+        if (!seenMachines.has(machineName)) {
+          seenMachines.add(machineName);
+          tenantData.machines.push(machineName);
+        }
+        tenantData.machineRecordMetadata[machineName] = {
           id: row.record_id,
           createdByUserId: row.created_by,
           recordUpdatedAt: row.updated_at,
         };
       } else if (RECORD_COLLECTIONS.includes(row.collection)) {
-        tenantData[row.collection].push({
-          ...row.data,
-          createdByUserId: row.created_by,
-          recordUpdatedAt: row.updated_at,
-        });
+        if (!seenRecordIds.has(row.collection)) {
+          seenRecordIds.set(row.collection, new Set());
+        }
+        const collectionIds = seenRecordIds.get(row.collection);
+        if (!collectionIds.has(row.record_id)) {
+          collectionIds.add(row.record_id);
+          tenantData[row.collection].push({
+            ...row.data,
+            createdByUserId: row.created_by,
+            recordUpdatedAt: row.updated_at,
+          });
+        }
       }
     }
     if (!rows || rows.length < pageSize) break;
@@ -553,7 +615,34 @@ export async function syncToSupabase(
     };
   }
 
-  return { success: true, revision: 0 };
+  // Refresh server timestamps for upserted records so consecutive edits/deletes never hit stale expectedUpdatedAt
+  const upsertedIds = Array.from(
+    new Set(
+      changes
+        .filter((change) => change.operation === "upsert")
+        .map((change) => String(change.id)),
+    ),
+  );
+  let updatedMeta = null;
+  if (upsertedIds.length > 0 && upsertedIds.length <= 200) {
+    const { data: metaRows, error: metaError } = await supabase
+      .from("organization_records")
+      .select("collection, record_id, created_by, updated_at")
+      .eq("organization_id", organization.id)
+      .eq("product_id", organization.productId)
+      .in("record_id", upsertedIds);
+    if (!metaError && Array.isArray(metaRows)) {
+      updatedMeta = {};
+      for (const row of metaRows) {
+        updatedMeta[`${row.collection}:${row.record_id}`] = {
+          createdByUserId: row.created_by,
+          recordUpdatedAt: row.updated_at,
+        };
+      }
+    }
+  }
+
+  return { success: true, revision: 0, updatedMeta };
 }
 
 export async function runTenantSyncSmokeTest(organization) {
