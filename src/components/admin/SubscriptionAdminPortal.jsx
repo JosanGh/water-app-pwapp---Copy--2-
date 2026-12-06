@@ -5,6 +5,17 @@ export function SubscriptionAdminPortal({ supabase, showToast }) {
   const [loading, setLoading] = useState(true);
   const [selectedPlan, setSelectedPlan] = useState("monthly");
   const [issuedToken, setIssuedToken] = useState("");
+  const [busyOrgId, setBusyOrgId] = useState(null);
+  const [confirmTerminateId, setConfirmTerminateId] = useState(null);
+
+  const notify = useCallback(
+    (msg, tone) => {
+      if (typeof showToast === "function") {
+        showToast(msg, tone);
+      }
+    },
+    [showToast],
+  );
 
   const fetchTenants = useCallback(async () => {
     setLoading(true);
@@ -15,65 +26,88 @@ export function SubscriptionAdminPortal({ supabase, showToast }) {
       if (error) throw error;
       setOrganizations(data || []);
     } catch (error) {
-      showToast(error.message || "Failed to load company subscriptions.", "warn");
+      notify(error.message || "Failed to load company subscriptions.", "warn");
     } finally {
       setLoading(false);
     }
-  }, [showToast, supabase]);
+  }, [notify, supabase]);
 
   useEffect(() => {
     fetchTenants();
   }, [fetchTenants]);
 
   const generateToken = async (orgId) => {
+    if (busyOrgId) return;
+    setBusyOrgId(orgId);
+    setConfirmTerminateId(null);
     try {
       if (!globalThis.crypto?.getRandomValues) {
-        throw new Error("Secure token generation is unavailable in this browser.");
+        throw new Error(
+          "Secure token generation is unavailable in this browser.",
+        );
       }
       const bytes = globalThis.crypto.getRandomValues(new Uint8Array(24));
       const token = `SUB-${Array.from(bytes, (byte) =>
         byte.toString(16).padStart(2, "0"),
-      ).join("")}`;
+      )
+        .join("")
+        .toUpperCase()}`;
+
       const { error } = await supabase.rpc("admin_issue_subscription_token", {
         p_organization_id: orgId,
         p_plan_type: selectedPlan,
         p_token: token,
       });
       if (error) throw error;
+
       setIssuedToken(token);
-      showToast("Subscription token created. Copy it now; it will not be shown again.");
+      notify(
+        "Subscription token created. Copy it now; it will not be shown again.",
+      );
       await fetchTenants();
     } catch (error) {
-      showToast(error.message || "Failed to generate subscription token.", "warn");
+      notify(
+        error.message || "Failed to generate subscription token.",
+        "warn",
+      );
+    } finally {
+      setBusyOrgId(null);
     }
   };
 
   const terminateSubscription = async (orgId) => {
-    if (!confirm("Are you sure you want to terminate this tenant's subscription?")) return;
-
+    if (busyOrgId) return;
+    setBusyOrgId(orgId);
     try {
       const { error } = await supabase.rpc("admin_terminate_subscription", {
         p_organization_id: orgId,
       });
       if (error) throw error;
-      showToast("Subscription terminated successfully.");
+      notify("Subscription terminated successfully.");
       setIssuedToken("");
+      setConfirmTerminateId(null);
       await fetchTenants();
     } catch (error) {
-      showToast(error.message || "Failed to terminate subscription.", "warn");
+      notify(error.message || "Failed to terminate subscription.", "warn");
+    } finally {
+      setBusyOrgId(null);
     }
   };
 
   return (
     <div className="p-6 space-y-6 max-w-6xl mx-auto">
-      <div className="flex justify-between items-center bg-white dark:bg-[#18262C] p-5 rounded-2xl shadow-sm border border-[#EDEFEA] dark:border-[#263A42]">
+      <div className="flex flex-wrap justify-between items-center gap-3 bg-white dark:bg-[#18262C] p-5 rounded-2xl shadow-sm border border-[#EDEFEA] dark:border-[#263A42]">
         <div>
-          <h2 className="text-lg font-bold text-[#0B3B45] dark:text-cyan-200">Tenant Subscription Management</h2>
-          <p className="text-xs text-gray-500">Issue one-time activation tokens and manage subscription access.</p>
+          <h2 className="text-lg font-bold text-[#0B3B45] dark:text-cyan-200">
+            Tenant Subscription Management
+          </h2>
+          <p className="text-xs text-gray-500 dark:text-gray-400">
+            Issue one-time activation tokens and manage subscription access.
+          </p>
         </div>
         <div className="flex items-center gap-2">
-          <select 
-            value={selectedPlan} 
+          <select
+            value={selectedPlan}
             onChange={(e) => setSelectedPlan(e.target.value)}
             className="inp text-xs py-2"
           >
@@ -85,11 +119,11 @@ export function SubscriptionAdminPortal({ supabase, showToast }) {
       </div>
 
       {issuedToken && (
-        <section className="rounded-xl border border-amber-300 bg-amber-50 p-4 text-amber-950">
+        <section className="rounded-xl border border-amber-300 dark:border-amber-700 bg-amber-50 dark:bg-amber-950/40 p-4 text-amber-950 dark:text-amber-100">
           <p className="text-sm font-semibold">
             Copy this token now. It is shown only once and expires in 30 days.
           </p>
-          <code className="mt-2 block break-all rounded-lg bg-white p-3 font-mono text-sm">
+          <code className="mt-2 block break-all rounded-lg bg-white dark:bg-[#121E23] text-[#16211F] dark:text-amber-200 p-3 font-mono text-sm border border-amber-200 dark:border-amber-800">
             {issuedToken}
           </code>
           <button
@@ -97,19 +131,19 @@ export function SubscriptionAdminPortal({ supabase, showToast }) {
             onClick={async () => {
               try {
                 await navigator.clipboard.writeText(issuedToken);
-                showToast("Token copied.");
+                notify("Token copied.");
               } catch (error) {
-                showToast(`Could not copy token: ${error.message}`, "warn");
+                notify(`Could not copy token: ${error.message}`, "warn");
               }
             }}
-            className="mt-3 rounded-lg border border-amber-700 px-3 py-2 text-xs font-semibold"
+            className="mt-3 rounded-lg border border-amber-700 dark:border-amber-500 px-3 py-2 text-xs font-semibold hover:bg-amber-100 dark:hover:bg-amber-900/50 transition-colors"
           >
             Copy token
           </button>
         </section>
       )}
 
-      <div className="bg-white dark:bg-[#18262C] rounded-2xl shadow-sm border border-[#EDEFEA] dark:border-[#263A42] overflow-hidden">
+      <div className="bg-white dark:bg-[#18262C] rounded-2xl shadow-sm border border-[#EDEFEA] dark:border-[#263A42] overflow-x-auto">
         <table className="w-full text-left text-xs">
           <thead>
             <tr className="bg-[#F7F8F5] dark:bg-[#121E23] text-gray-500 uppercase border-b border-[#EDEFEA] dark:border-[#263A42]">
@@ -133,41 +167,85 @@ export function SubscriptionAdminPortal({ supabase, showToast }) {
                   No company workspaces found.
                 </td>
               </tr>
-            ) : organizations.map((org) => (
-              <tr key={org.id} className="hover:bg-gray-50 dark:hover:bg-[#1C2C33]/40">
-                <td className="p-4 font-bold text-[#0B3B45] dark:text-cyan-300">{org.name}</td>
-                <td className="p-4">
-                  <span className={`px-2.5 py-1 rounded-full text-[10px] font-semibold uppercase ${
-                    org.subscription_status === 'active' ? 'bg-emerald-100 text-emerald-800' :
-                    org.subscription_status === 'grace_period' ? 'bg-amber-100 text-amber-800' : 'bg-red-100 text-red-800'
-                  }`}>
-                    {org.subscription_status}
-                  </span>
-                </td>
-                <td className="p-4 uppercase font-mono">{org.subscription_plan || 'N/A'}</td>
-                <td className="p-4 font-mono">
-                  {org.subscription_plan === "one-time"
-                    ? "Lifetime"
-                    : org.expires_at
-                      ? new Date(org.expires_at).toLocaleDateString()
-                      : "—"}
-                </td>
-                <td className="p-4 text-right space-x-2">
-                  <button 
-                    onClick={() => generateToken(org.id)}
-                    className="px-3 py-1.5 rounded-lg bg-[#1C8C9E] text-white font-semibold hover:bg-[#156d7a] transition-colors"
+            ) : (
+              organizations.map((org) => {
+                const isBusy = busyOrgId === org.id;
+                const isConfirming = confirmTerminateId === org.id;
+
+                return (
+                  <tr
+                    key={org.id}
+                    className="hover:bg-gray-50 dark:hover:bg-[#1C2C33]/40"
                   >
-                    Generate Token
-                  </button>
-                  <button 
-                    onClick={() => terminateSubscription(org.id)}
-                    className="px-3 py-1.5 rounded-lg bg-red-100 text-red-700 hover:bg-red-200 transition-colors"
-                  >
-                    Terminate
-                  </button>
-                </td>
-              </tr>
-            ))}
+                    <td className="p-4 font-bold text-[#0B3B45] dark:text-cyan-300">
+                      {org.name}
+                    </td>
+                    <td className="p-4">
+                      <span
+                        className={`px-2.5 py-1 rounded-full text-[10px] font-semibold uppercase ${
+                          org.subscription_status === "active"
+                            ? "bg-emerald-100 text-emerald-800"
+                            : org.subscription_status === "grace_period"
+                              ? "bg-amber-100 text-amber-800"
+                              : "bg-red-100 text-red-800"
+                        }`}
+                      >
+                        {org.subscription_status}
+                      </span>
+                    </td>
+                    <td className="p-4 uppercase font-mono">
+                      {org.subscription_plan || "N/A"}
+                    </td>
+                    <td className="p-4 font-mono">
+                      {org.subscription_plan === "one-time"
+                        ? "Lifetime"
+                        : org.expires_at
+                          ? new Date(org.expires_at).toLocaleDateString()
+                          : "—"}
+                    </td>
+                    <td className="p-4 text-right space-x-2 whitespace-nowrap">
+                      <button
+                        type="button"
+                        disabled={Boolean(busyOrgId)}
+                        onClick={() => generateToken(org.id)}
+                        className="px-3 py-1.5 rounded-lg bg-[#1C8C9E] text-white font-semibold hover:bg-[#156d7a] transition-colors disabled:opacity-50"
+                      >
+                        {isBusy ? "Working…" : "Generate Token"}
+                      </button>
+                      {isConfirming ? (
+                        <>
+                          <button
+                            type="button"
+                            disabled={Boolean(busyOrgId)}
+                            onClick={() => terminateSubscription(org.id)}
+                            className="px-3 py-1.5 rounded-lg bg-red-600 text-white font-semibold hover:bg-red-700 transition-colors disabled:opacity-50"
+                          >
+                            Confirm Terminate
+                          </button>
+                          <button
+                            type="button"
+                            disabled={Boolean(busyOrgId)}
+                            onClick={() => setConfirmTerminateId(null)}
+                            className="px-3 py-1.5 rounded-lg border border-gray-300 text-gray-600 hover:bg-gray-100 transition-colors"
+                          >
+                            Cancel
+                          </button>
+                        </>
+                      ) : (
+                        <button
+                          type="button"
+                          disabled={Boolean(busyOrgId)}
+                          onClick={() => setConfirmTerminateId(org.id)}
+                          className="px-3 py-1.5 rounded-lg bg-red-100 text-red-700 hover:bg-red-200 transition-colors disabled:opacity-50"
+                        >
+                          Terminate
+                        </button>
+                      )}
+                    </td>
+                  </tr>
+                );
+              })
+            )}
           </tbody>
         </table>
       </div>
