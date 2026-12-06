@@ -19,7 +19,6 @@ export function Visualizations({
   >("production");
   const [hoveredDay, setHoveredDay] = useState<DayMetricSummary | null>(null);
 
-  // Maximum values for scaling
   const maxBags = Math.max(
     ...weeklyData.days.map((d) => Math.max(d.bagsProduced, d.totalSoldBags)),
     500,
@@ -27,10 +26,18 @@ export function Visualizations({
 
   const maxFinance = Math.max(
     ...weeklyData.days.map((d) =>
-      Math.max(d.cashSales + d.momoPayments, d.bankDeposits, d.expenditure),
+      Math.max(d.cashSales, d.momoPayments, d.bankDeposits, d.expenditure),
     ),
     2000,
   );
+
+  const maxQuality = Math.max(
+    ...weeklyData.days.map((d) => Math.max(d.leakages, d.freeGiveaways)),
+    15,
+  );
+
+  const barPct = (value: number, max: number) =>
+    value > 0 ? Math.min(100, Math.max(6, (value / max) * 100)) : 2;
 
   return (
     <div className="bg-white dark:bg-[#121E23] p-4 sm:p-5 rounded-2xl border border-[#DDE3DA] dark:border-[#233840] shadow-xs space-y-4 transition-colors">
@@ -51,7 +58,7 @@ export function Visualizations({
           </p>
         </div>
 
-        {/* Chart Selector Pills */}
+        {/* Chart Selector */}
         <div className="inline-flex p-1 bg-gray-100 dark:bg-[#1A2A30] rounded-xl text-xs font-semibold self-start sm:self-auto">
           <button
             type="button"
@@ -109,12 +116,6 @@ export function Visualizations({
                   Bags Sold
                 </span>
               </div>
-              <div className="flex items-center gap-1.5">
-                <span className="w-2.5 h-2.5 rounded-full bg-amber-500"></span>
-                <span className="text-gray-600 dark:text-gray-300">
-                  Rolls Used
-                </span>
-              </div>
             </div>
             <div className="text-[11px] font-mono text-gray-500 dark:text-gray-400">
               Weekly Produced:{" "}
@@ -124,7 +125,6 @@ export function Visualizations({
             </div>
           </div>
 
-          {/* SVG Bar & Trend Chart */}
           <div className="h-48 sm:h-56 w-full relative pt-4 pb-6">
             <div className="absolute inset-0 flex flex-col justify-between pointer-events-none opacity-20 dark:opacity-10">
               <div className="border-b border-gray-400 w-full"></div>
@@ -135,14 +135,8 @@ export function Visualizations({
 
             <div className="h-full flex items-end justify-between gap-1 sm:gap-4 relative z-10">
               {weeklyData.days.map((day) => {
-                const prodHeight = Math.max(
-                  8,
-                  (day.bagsProduced / maxBags) * 100,
-                );
-                const soldHeight = Math.max(
-                  8,
-                  (day.totalSoldBags / maxBags) * 100,
-                );
+                const prodHeight = barPct(day.bagsProduced, maxBags);
+                const soldHeight = barPct(day.totalSoldBags, maxBags);
                 const isHovered = hoveredDay?.date === day.date;
 
                 return (
@@ -152,9 +146,8 @@ export function Visualizations({
                     onMouseLeave={() => setHoveredDay(null)}
                     className="flex-1 flex flex-col items-center h-full justify-end group cursor-pointer"
                   >
-                    {/* Tooltip on hover */}
                     {isHovered && (
-                      <div className="absolute top-0 z-30 bg-slate-900/95 text-white p-2 rounded-lg text-[11px] shadow-lg pointer-events-none transform -translate-y-2 whitespace-nowrap">
+                      <div className="absolute top-0 left-1/2 -translate-x-1/2 z-30 bg-slate-900/95 text-white p-2 rounded-lg text-[11px] shadow-lg pointer-events-none transform -translate-y-2 whitespace-nowrap">
                         <p className="font-bold text-amber-300">
                           {day.dayName}, {day.formattedDate}
                         </p>
@@ -178,14 +171,12 @@ export function Visualizations({
                     )}
 
                     <div className="w-full flex items-end justify-center gap-1 sm:gap-2 h-4/5">
-                      {/* Produced Bar */}
                       <div
                         style={{ height: `${prodHeight}%` }}
                         className={`w-3 sm:w-5 bg-[#1C8C9E] rounded-t transition-all duration-300 ${
                           day.isToday ? "ring-2 ring-cyan-400" : ""
                         } group-hover:brightness-110`}
                       />
-                      {/* Sold Bar */}
                       <div
                         style={{ height: `${soldHeight}%` }}
                         className="w-3 sm:w-5 bg-[#2A6E4A] rounded-t transition-all duration-300 group-hover:brightness-110"
@@ -256,19 +247,10 @@ export function Visualizations({
           <div className="h-48 sm:h-56 w-full relative pt-4 pb-6">
             <div className="h-full flex items-end justify-between gap-1 sm:gap-4 relative z-10">
               {weeklyData.days.map((day) => {
-                const totalRevenue = day.cashSales + day.momoPayments;
-                const revHeight = Math.max(
-                  6,
-                  (totalRevenue / maxFinance) * 100,
-                );
-                const depHeight = Math.max(
-                  6,
-                  (day.bankDeposits / maxFinance) * 100,
-                );
-                const expHeight = Math.max(
-                  6,
-                  (day.expenditure / maxFinance) * 100,
-                );
+                const cashHeight = barPct(day.cashSales, maxFinance);
+                const momoHeight = barPct(day.momoPayments, maxFinance);
+                const depHeight = barPct(day.bankDeposits, maxFinance);
+                const expHeight = barPct(day.expenditure, maxFinance);
                 const isHovered = hoveredDay?.date === day.date;
 
                 return (
@@ -279,7 +261,7 @@ export function Visualizations({
                     className="flex-1 flex flex-col items-center h-full justify-end group cursor-pointer"
                   >
                     {isHovered && (
-                      <div className="absolute top-0 z-30 bg-slate-900/95 text-white p-2 rounded-lg text-[11px] shadow-lg pointer-events-none transform -translate-y-2 whitespace-nowrap">
+                      <div className="absolute top-0 left-1/2 -translate-x-1/2 z-30 bg-slate-900/95 text-white p-2 rounded-lg text-[11px] shadow-lg pointer-events-none transform -translate-y-2 whitespace-nowrap">
                         <p className="font-bold text-amber-300">
                           {day.dayName}, {day.formattedDate}
                         </p>
@@ -311,24 +293,18 @@ export function Visualizations({
                     )}
 
                     <div className="w-full flex items-end justify-center gap-1 sm:gap-1.5 h-4/5">
-                      {/* Cash bar */}
                       <div
-                        style={{ height: `${revHeight}%` }}
+                        style={{ height: `${cashHeight}%` }}
                         className="w-2.5 sm:w-3.5 bg-emerald-600 rounded-t transition-all group-hover:brightness-110"
                       />
-                      {/* MoMo bar */}
                       <div
-                        style={{
-                          height: `${Math.max(4, (day.momoPayments / maxFinance) * 100)}%`,
-                        }}
+                        style={{ height: `${momoHeight}%` }}
                         className="w-2.5 sm:w-3.5 bg-indigo-500 rounded-t transition-all group-hover:brightness-110"
                       />
-                      {/* Bank deposit bar */}
                       <div
                         style={{ height: `${depHeight}%` }}
                         className="w-2.5 sm:w-3.5 bg-cyan-600 rounded-t transition-all group-hover:brightness-110"
                       />
-                      {/* Expenditure bar */}
                       <div
                         style={{ height: `${expHeight}%` }}
                         className="w-2.5 sm:w-3.5 bg-rose-500 rounded-t transition-all group-hover:brightness-110"
@@ -389,8 +365,8 @@ export function Visualizations({
           <div className="h-48 sm:h-56 w-full relative pt-4 pb-6">
             <div className="h-full flex items-end justify-between gap-1 sm:gap-4 relative z-10">
               {weeklyData.days.map((day) => {
-                const leakHeight = Math.max(8, (day.leakages / 15) * 100);
-                const freeHeight = Math.max(8, (day.freeGiveaways / 15) * 100);
+                const leakHeight = barPct(day.leakages, maxQuality);
+                const freeHeight = barPct(day.freeGiveaways, maxQuality);
                 const isHovered = hoveredDay?.date === day.date;
 
                 return (
@@ -401,7 +377,7 @@ export function Visualizations({
                     className="flex-1 flex flex-col items-center h-full justify-end group cursor-pointer"
                   >
                     {isHovered && (
-                      <div className="absolute top-0 z-30 bg-slate-900/95 text-white p-2 rounded-lg text-[11px] shadow-lg pointer-events-none transform -translate-y-2 whitespace-nowrap">
+                      <div className="absolute top-0 left-1/2 -translate-x-1/2 z-30 bg-slate-900/95 text-white p-2 rounded-lg text-[11px] shadow-lg pointer-events-none transform -translate-y-2 whitespace-nowrap">
                         <p className="font-bold text-amber-300">
                           {day.dayName}, {day.formattedDate}
                         </p>
@@ -423,11 +399,11 @@ export function Visualizations({
 
                     <div className="w-full flex items-end justify-center gap-1 sm:gap-2 h-4/5">
                       <div
-                        style={{ height: `${Math.min(100, leakHeight)}%` }}
+                        style={{ height: `${leakHeight}%` }}
                         className="w-3 sm:w-5 bg-rose-500 rounded-t transition-all group-hover:brightness-110"
                       />
                       <div
-                        style={{ height: `${Math.min(100, freeHeight)}%` }}
+                        style={{ height: `${freeHeight}%` }}
                         className="w-3 sm:w-5 bg-amber-500 rounded-t transition-all group-hover:brightness-110"
                       />
                     </div>

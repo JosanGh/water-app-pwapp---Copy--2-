@@ -76,8 +76,10 @@ export async function signUp(email, password) {
 
 export async function requestPasswordReset(email) {
   const client = requireClient();
+  const redirectTo =
+    typeof window !== "undefined" ? window.location.origin : undefined;
   const { error } = await client.auth.resetPasswordForEmail(email.trim(), {
-    redirectTo: window.location.origin,
+    redirectTo,
   });
   if (error) throw error;
 }
@@ -102,8 +104,7 @@ export async function getOrganization(userId, productId = PRODUCTS.water.id) {
   const { data: memberships, error: membershipError } = await client
     .from("organization_memberships")
     .select("organization_id, full_name, role")
-    .eq("user_id", userId)
-    .limit(2);
+    .eq("user_id", userId);
 
   if (membershipError) throw membershipError;
   if (!memberships?.length) return null;
@@ -153,8 +154,8 @@ export async function getOrganization(userId, productId = PRODUCTS.water.id) {
     .single();
 
   if (organizationError) throw organizationError;
-  const hasSubscriptionAccess = organizationHasSubscriptionAccess(organization);
-  return {
+
+  const normalizedOrganization = {
     id: organization.id,
     name: organization.name,
     productId,
@@ -165,7 +166,13 @@ export async function getOrganization(userId, productId = PRODUCTS.water.id) {
     subscriptionPlan: organization.subscription_plan,
     expiresAt: organization.expires_at,
     graceUntil: organization.grace_until,
-    hasSubscriptionAccess,
+  };
+
+  return {
+    ...normalizedOrganization,
+    hasSubscriptionAccess: organizationHasSubscriptionAccess(
+      normalizedOrganization,
+    ),
   };
 }
 
@@ -231,9 +238,13 @@ export async function acceptOrganizationInvite(code, fullName) {
 
 export async function updateOrganizationName(organizationId, name) {
   const client = requireClient();
+  const cleanName = String(name || "").trim();
+  if (!cleanName) {
+    throw new Error("Company name is required.");
+  }
   const { error } = await client
     .from("organizations")
-    .update({ name: name.trim(), updated_at: new Date().toISOString() })
+    .update({ name: cleanName, updated_at: new Date().toISOString() })
     .eq("id", organizationId);
   if (error) throw error;
 }
@@ -269,6 +280,7 @@ const RECORD_COLLECTIONS = [
 const MAX_TENANT_SYNC_CHANGES = 10000;
 const TENANT_SYNC_BATCH_SIZE = 1000;
 const MAX_TENANT_SYNC_PAYLOAD_BYTES = 7 * 1024 * 1024;
+const META_REFRESH_CHUNK_SIZE = 200;
 
 function createEmptyRecordData() {
   return {
@@ -355,16 +367,17 @@ export function buildOrganizationRecordChanges(
     const oldItems = recordCollectionItems(previous, collection);
     const newItems = recordCollectionItems(nextData, collection);
     for (const item of [...oldItems, ...newItems]) {
-      if (!item || typeof item !== "object" || item.id == null || String(item.id) === "") {
+      if (
+        !item ||
+        typeof item !== "object" ||
+        item.id == null ||
+        String(item.id) === ""
+      ) {
         throw new Error(`Cannot sync ${collection}: every record must have an ID.`);
       }
     }
-    const oldById = new Map(
-      oldItems.map((item) => [String(item.id), item]),
-    );
-    const newById = new Map(
-      newItems.map((item) => [String(item.id), item]),
-    );
+    const oldById = new Map(oldItems.map((item) => [String(item.id), item]));
+    const newById = new Map(newItems.map((item) => [String(item.id), item]));
     if (oldById.size !== oldItems.length || newById.size !== newItems.length) {
       throw new Error(`Cannot sync ${collection}: record IDs must be unique.`);
     }
@@ -464,10 +477,12 @@ export async function fetchFromSupabase(organization) {
     }
     for (const row of rows || []) {
       if (row.collection === "organizationSettings") {
-        Object.assign(tenantData, row.data);
+        if (row.data && typeof row.data === "object") {
+          Object.assign(tenantData, row.data);
+        }
         tenantData.organizationSettingsRecordUpdatedAt = row.updated_at;
       } else if (row.collection === "machines") {
-        const machineName = row.data.name || row.record_id;
+        const machineName = row.data?.name || row.record_id;
         if (!seenMachines.has(machineName)) {
           seenMachines.add(machineName);
           tenantData.machines.push(machineName);
@@ -485,7 +500,8 @@ export async function fetchFromSupabase(organization) {
         if (!collectionIds.has(row.record_id)) {
           collectionIds.add(row.record_id);
           tenantData[row.collection].push({
-            ...row.data,
+            id: row.record_id,
+            ...(row.data && typeof row.data === "object" ? row.data : {}),
             createdByUserId: row.created_by,
             recordUpdatedAt: row.updated_at,
           });
@@ -615,30 +631,45 @@ export async function syncToSupabase(
     };
   }
 
-  // Refresh server timestamps for upserted records so consecutive edits/deletes never hit stale expectedUpdatedAt
-  const upsertedIds = Array.from(
-    new Set(
-      changes
-        .filter((change) => change.operation === "upsert")
-        .map((change) => String(change.id)),
-    ),
+  // Refresh server timestamps in chunks so even large batches never hit stale expectedUpdatedAt
+  const upsertedChanges = changes.filter(
+    (change) => change.operation === "upsert",
   );
+  const upsertedKeySet = new Set(
+    upsertedChanges.map((change) => `${change.collection}:${String(change.id)}`),
+  );
+  const upsertedIds = Array.from(
+    new Set(upsertedChanges.map((change) => String(change.id))),
+  );
+
   let updatedMeta = null;
-  if (upsertedIds.length > 0 && upsertedIds.length <= 200) {
-    const { data: metaRows, error: metaError } = await supabase
-      .from("organization_records")
-      .select("collection, record_id, created_by, updated_at")
-      .eq("organization_id", organization.id)
-      .eq("product_id", organization.productId)
-      .in("record_id", upsertedIds);
-    if (!metaError && Array.isArray(metaRows)) {
-      updatedMeta = {};
-      for (const row of metaRows) {
-        updatedMeta[`${row.collection}:${row.record_id}`] = {
-          createdByUserId: row.created_by,
-          recordUpdatedAt: row.updated_at,
-        };
+  if (upsertedIds.length > 0) {
+    const collectedMeta = {};
+    for (let i = 0; i < upsertedIds.length; i += META_REFRESH_CHUNK_SIZE) {
+      const idChunk = upsertedIds.slice(i, i + META_REFRESH_CHUNK_SIZE);
+      const { data: metaRows, error: metaError } = await supabase
+        .from("organization_records")
+        .select("collection, record_id, created_by, updated_at")
+        .eq("organization_id", organization.id)
+        .eq("product_id", organization.productId)
+        .in("record_id", idChunk);
+
+      if (metaError) {
+        console.warn("Synced metadata refresh failed:", metaError.message);
+        break;
       }
+      for (const row of metaRows || []) {
+        const key = `${row.collection}:${row.record_id}`;
+        if (upsertedKeySet.has(key)) {
+          collectedMeta[key] = {
+            createdByUserId: row.created_by,
+            recordUpdatedAt: row.updated_at,
+          };
+        }
+      }
+    }
+    if (Object.keys(collectedMeta).length > 0) {
+      updatedMeta = collectedMeta;
     }
   }
 

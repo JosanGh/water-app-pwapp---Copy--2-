@@ -1,7 +1,7 @@
-import React, { useState } from "react";
-import { Droplets, Mail } from "lucide-react";
+import React, { useEffect, useState } from "react";
+import { Droplets, LogOut, Mail } from "lucide-react";
 import { RedeemTokenModal } from "../components/subscriptions/RedeemTokenModal";
-import { getSupabaseStatus, supabase } from "../lib/supabaseClient";
+import { getSupabaseStatus, signOut, supabase } from "../lib/supabaseClient";
 import { isValidOfflinePin } from "../lib/storage";
 import { TermsAndPolicy } from "./water-factory/TermsAndPolicy";
 import { PRODUCT_OPTIONS, PRODUCTS } from "../config/products";
@@ -45,13 +45,14 @@ export function LoginScreen({
   onCreateOrganization,
   onJoinOrganization,
   onUpdatePassword,
+  onLogout = null,
   offlineAccessAvailable = false,
   offlineRecoveryRequired = false,
   offlineCompanyName = "",
   onUnlockOffline,
   workspaceProductId = PRODUCTS.water.id,
   onWorkspaceProductChange = () => {},
-  showToast = (msg) => alert(msg),
+  showToast = null,
 }) {
   const [view, setView] = useState("login");
   const [email, setEmail] = useState("");
@@ -68,10 +69,25 @@ export function LoginScreen({
   const [message, setMessage] = useState("");
   const [formError, setFormError] = useState("");
   const [busy, setBusy] = useState(false);
-  
-  // Fixed: Hook moved to top level
+
   const [isTokenModalOpen, setIsTokenModalOpen] = useState(false);
   const configured = getSupabaseStatus().configured;
+
+  useEffect(() => {
+    setSelectedWorkspaceProduct(workspaceProductId);
+  }, [workspaceProductId]);
+
+  const notifyToast = (msg, tone = "ok") => {
+    if (typeof showToast === "function") {
+      showToast(msg, tone);
+    } else if (tone === "warn") {
+      setFormError(msg);
+      setMessage("");
+    } else {
+      setMessage(msg);
+      setFormError("");
+    }
+  };
 
   const run = async (action) => {
     setBusy(true);
@@ -134,15 +150,43 @@ export function LoginScreen({
 
   const handleCreateOrganization = (event) => {
     event.preventDefault();
-    run(() =>
-      onCreateOrganization(newCompanyName, selectedWorkspaceProduct),
-    );
+    const cleanName = newCompanyName.trim();
+    if (!cleanName) {
+      setFormError("Enter a company name.");
+      return;
+    }
+    run(() => onCreateOrganization(cleanName, selectedWorkspaceProduct));
+  };
+
+  const handleJoinOrganizationSubmit = (event) => {
+    event.preventDefault();
+    const cleanName = fullName.trim();
+    const cleanCode = inviteCode.trim();
+    if (!cleanName || !cleanCode) {
+      setFormError("Enter your full name and company invite code.");
+      return;
+    }
+    run(() => onJoinOrganization(cleanCode, cleanName));
+  };
+
+  const handleSignOutWorkspace = () => {
+    run(async () => {
+      if (typeof onLogout === "function") {
+        await onLogout();
+      } else {
+        await signOut();
+        window.location.reload();
+      }
+    });
   };
 
   const handleWorkspaceProductChange = (productId) => {
     setSelectedWorkspaceProduct(productId);
     onWorkspaceProductChange(productId);
   };
+
+  const graceDateMs = graceUntil ? new Date(graceUntil).getTime() : NaN;
+  const graceInFuture = Number.isFinite(graceDateMs) && graceDateMs > Date.now();
 
   return (
     <div className="auth-screen min-h-screen bg-[#0B3B45] flex items-center justify-center p-6">
@@ -211,13 +255,7 @@ export function LoginScreen({
             </button>
           </form>
         ) : workspaceRequired && workspaceMode === "join" ? (
-          <form
-            onSubmit={(event) => {
-              event.preventDefault();
-              run(() => onJoinOrganization(inviteCode, fullName));
-            }}
-            className="space-y-4"
-          >
+          <form onSubmit={handleJoinOrganizationSubmit} className="space-y-4">
             <h1 className="font-bold text-[#0B3B45] text-lg">
               Join a company workspace
             </h1>
@@ -254,22 +292,40 @@ export function LoginScreen({
             </button>
             <button
               type="button"
-              onClick={() => setWorkspaceMode("create")}
+              onClick={() => {
+                setWorkspaceMode("create");
+                setFormError("");
+                setMessage("");
+              }}
               className="w-full text-xs text-[#0B3B45] hover:underline"
             >
               Create a new company instead
+            </button>
+            <button
+              type="button"
+              onClick={handleSignOutWorkspace}
+              disabled={busy}
+              className="w-full text-xs text-[#5B6B68] hover:text-[#0B3B45] hover:underline flex items-center justify-center gap-1 pt-1"
+            >
+              <LogOut size={12} /> Sign out / Switch account
             </button>
           </form>
         ) : workspaceRequired ? (
           <div className="space-y-4">
             {/* Subscription Required & WhatsApp/Call Support Box */}
             <div className="bg-white dark:bg-[#18262C] p-6 rounded-2xl border border-[#EDEFEA] dark:border-[#263A42] text-center space-y-4">
-              <div className="w-16 h-16 mx-auto rounded-xl bg-[#1C8C9E] flex items-center justify-center shadow-md">
-                <img src={manasLogo} alt="ManasXplorer Logo" className="w-10 h-10 object-contain" />
+              <div className="w-16 h-16 mx-auto rounded-xl overflow-hidden bg-[#1C8C9E] p-1 flex items-center justify-center shadow-md">
+                <img
+                  src={manasLogo}
+                  alt="ManasXplorer Logo"
+                  className="w-full h-full object-contain rounded-lg"
+                />
               </div>
 
               <h2 className="text-base font-bold text-[#0B3B45] dark:text-cyan-200">
-                {organizationId ? "Workspace Subscription Required" : "Subscription Required"}
+                {organizationId
+                  ? "Workspace Subscription Required"
+                  : "Subscription Required"}
               </h2>
 
               <p className="text-xs text-gray-600 dark:text-gray-300">
@@ -277,9 +333,20 @@ export function LoginScreen({
                   ? `${companyName} cannot access operations while its subscription is ${subscriptionStatus || "inactive"}.`
                   : "A subscription is required before a new workspace can access operations."}
                 {subscriptionStatus === "grace_period" && graceUntil
-                  ? ` Grace access ends ${new Date(graceUntil).toLocaleDateString()}.`
+                  ? ` Grace access ${graceInFuture ? "ends" : "ended"} ${new Date(graceUntil).toLocaleDateString()}.`
                   : " Contact support to acquire an activation token."}
               </p>
+
+              {(error || formError) && (
+                <p className="text-xs font-semibold text-[#C4472F]">
+                  {formError || error}
+                </p>
+              )}
+              {message && (
+                <p className="text-xs font-semibold text-green-700 bg-green-100 p-2 rounded">
+                  {message}
+                </p>
+              )}
 
               <div className="flex flex-col gap-2 pt-2">
                 <a
@@ -293,7 +360,7 @@ export function LoginScreen({
 
                 <a
                   href="tel:+233542804240"
-                  className="w-full py-2.5 rounded-xl border border-[#DDE3DA] text-[#0B3B45] dark:text-cyan-300 font-semibold text-xs flex items-center justify-center gap-2 hover:bg-gray-50 dark:hover:bg-[#1C2C33]"
+                  className="w-full py-2.5 rounded-xl border border-[#DDE3DA] dark:border-[#263A42] text-[#0B3B45] dark:text-cyan-300 font-semibold text-xs flex items-center justify-center gap-2 hover:bg-gray-50 dark:hover:bg-[#1C2C33]"
                 >
                   📞 Call Support: +233 542 804 240
                 </a>
@@ -317,54 +384,70 @@ export function LoginScreen({
 
             {/* Create Company Form */}
             {!organizationId && (
-              <form onSubmit={handleCreateOrganization} className="space-y-4 pt-3 border-t border-[#DDE3DA]">
-                  <h1 className="font-bold text-[#0B3B45] text-lg">
-                    Create your company workspace
-                  </h1>
-                  <p className="text-sm text-[#5B6B68]">
-                    This creates an isolated tenant. Your records are not copied
-                    from legacy data automatically.
-                  </p>
-                  <WorkspaceProductSelect
-                    value={selectedWorkspaceProduct}
-                    onChange={handleWorkspaceProductChange}
+              <form
+                onSubmit={handleCreateOrganization}
+                className="space-y-4 pt-3 border-t border-[#DDE3DA]"
+              >
+                <h1 className="font-bold text-[#0B3B45] text-lg">
+                  Create your company workspace
+                </h1>
+                <p className="text-sm text-[#5B6B68]">
+                  This creates an isolated tenant. Your records are not copied
+                  from legacy data automatically.
+                </p>
+                <WorkspaceProductSelect
+                  value={selectedWorkspaceProduct}
+                  onChange={handleWorkspaceProductChange}
+                />
+                <label className="block text-xs font-semibold text-[#5B6B68] uppercase">
+                  Company name
+                  <input
+                    value={newCompanyName}
+                    onChange={(event) => setNewCompanyName(event.target.value)}
+                    className="inp mt-1"
+                    maxLength={160}
+                    required
                   />
-                  <label className="block text-xs font-semibold text-[#5B6B68] uppercase">
-                    Company name
-                    <input
-                      value={newCompanyName}
-                      onChange={(event) => setNewCompanyName(event.target.value)}
-                      className="inp mt-1"
-                      maxLength={160}
-                      required
-                    />
-                  </label>
-                  {(error || formError) && (
-                    <p className="text-xs font-semibold text-[#C4472F]">
-                      {formError || error}
-                    </p>
-                  )}
-                  {message && (
-                    <p className="text-xs font-semibold text-green-700">
-                      {message}
-                    </p>
-                  )}
-                  <button
-                    type="submit"
-                    className="btn-primary w-full py-2.5"
-                    disabled={busy || !configured}
-                  >
-                    {busy ? "Creating…" : "Create company"}
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => setWorkspaceMode("join")}
-                    className="w-full text-xs text-[#0B3B45] hover:underline"
-                  >
-                    Join an existing company with an invite code
-                  </button>
-                </form>
+                </label>
+                {(error || formError) && (
+                  <p className="text-xs font-semibold text-[#C4472F]">
+                    {formError || error}
+                  </p>
+                )}
+                {message && (
+                  <p className="text-xs font-semibold text-green-700">
+                    {message}
+                  </p>
+                )}
+                <button
+                  type="submit"
+                  className="btn-primary w-full py-2.5"
+                  disabled={busy || !configured}
+                >
+                  {busy ? "Creating…" : "Create company"}
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setWorkspaceMode("join");
+                    setFormError("");
+                    setMessage("");
+                  }}
+                  className="w-full text-xs text-[#0B3B45] hover:underline"
+                >
+                  Join an existing company with an invite code
+                </button>
+              </form>
             )}
+
+            <button
+              type="button"
+              onClick={handleSignOutWorkspace}
+              disabled={busy}
+              className="w-full text-xs text-[#5B6B68] hover:text-[#0B3B45] hover:underline flex items-center justify-center gap-1 pt-1"
+            >
+              <LogOut size={12} /> Sign out / Switch account
+            </button>
           </div>
         ) : view === "reset" ? (
           <form onSubmit={handleReset} className="space-y-4">
@@ -517,65 +600,67 @@ export function LoginScreen({
 
         {(offlineAccessAvailable || offlineRecoveryRequired) &&
           !passwordRecovery && (
-          <form
-            onSubmit={(event) => {
-              event.preventDefault();
-              if (
-                !isValidOfflinePin(offlinePin) &&
-                !/^\d{8,12}$/.test(offlinePin)
-              ) {
-                setFormError("Enter your 6-character device PIN.");
-                return;
-              }
-              run(() => onUnlockOffline(offlinePin));
-            }}
-            className="mt-6 space-y-3 border-t border-[#DDE3DA] pt-4"
-          >
-            <h2 className="text-sm font-bold text-[#0B3B45]">
-              {offlineRecoveryRequired
-                ? "Restore pending offline changes"
-                : `Offline access${offlineCompanyName ? ` · ${offlineCompanyName}` : ""}`}
-            </h2>
-            <p className="text-xs text-[#5B6B68]">
-              {offlineRecoveryRequired
-                ? "Unlock the encrypted data saved while offline. The app will attempt a revision-checked sync and preserve the local copy if the cloud has changed."
-                : "Unlock this device’s encrypted company data. New PINs are 6 characters; previously configured 8–12 digit PINs still work. Changes stay on this device until you sign in online."}
-            </p>
-            <label className="block text-xs font-semibold uppercase text-[#5B6B68]">
-              Device PIN
-              <input
-                type="password"
-                inputMode="text"
-                autoComplete="current-password"
-                minLength={6}
-                maxLength={12}
-                pattern="(?:[A-Za-z0-9]{6}|[0-9]{8,12})"
-                value={offlinePin}
-                onChange={(event) =>
-                  setOfflinePin(event.target.value.replace(/[^A-Za-z0-9]/g, "").slice(0, 12))
+            <form
+              onSubmit={(event) => {
+                event.preventDefault();
+                if (
+                  !isValidOfflinePin(offlinePin) &&
+                  !/^\d{8,12}$/.test(offlinePin)
+                ) {
+                  setFormError("Enter your 6-character device PIN.");
+                  return;
                 }
-                className="inp mt-1"
-                required
-              />
-            </label>
-            {(error || formError) && (
-              <p role="alert" className="text-xs font-semibold text-[#C4472F]">
-                {formError || error}
-              </p>
-            )}
-            <button
-              type="submit"
-              className="btn-primary w-full py-2.5"
-              disabled={busy}
+                run(() => onUnlockOffline(offlinePin));
+              }}
+              className="mt-6 space-y-3 border-t border-[#DDE3DA] pt-4"
             >
-              {busy
-                ? "Unlocking…"
-                : offlineRecoveryRequired
-                  ? "Restore offline changes"
-                  : "Unlock offline workspace"}
-            </button>
-          </form>
-        )}
+              <h2 className="text-sm font-bold text-[#0B3B45]">
+                {offlineRecoveryRequired
+                  ? "Restore pending offline changes"
+                  : `Offline access${offlineCompanyName ? ` · ${offlineCompanyName}` : ""}`}
+              </h2>
+              <p className="text-xs text-[#5B6B68]">
+                {offlineRecoveryRequired
+                  ? "Unlock the encrypted data saved while offline. The app will attempt a revision-checked sync and preserve the local copy if the cloud has changed."
+                  : "Unlock this device’s encrypted company data. New PINs are 6 characters; previously configured 8–12 digit PINs still work. Changes stay on this device until you sign in online."}
+              </p>
+              <label className="block text-xs font-semibold uppercase text-[#5B6B68]">
+                Device PIN
+                <input
+                  type="password"
+                  inputMode="text"
+                  autoComplete="current-password"
+                  minLength={6}
+                  maxLength={12}
+                  pattern="(?:[A-Za-z0-9]{6}|[0-9]{8,12})"
+                  value={offlinePin}
+                  onChange={(event) =>
+                    setOfflinePin(
+                      event.target.value.replace(/[^A-Za-z0-9]/g, "").slice(0, 12),
+                    )
+                  }
+                  className="inp mt-1"
+                  required
+                />
+              </label>
+              {(error || formError) && (
+                <p role="alert" className="text-xs font-semibold text-[#C4472F]">
+                  {formError || error}
+                </p>
+              )}
+              <button
+                type="submit"
+                className="btn-primary w-full py-2.5"
+                disabled={busy}
+              >
+                {busy
+                  ? "Unlocking…"
+                  : offlineRecoveryRequired
+                    ? "Restore offline changes"
+                    : "Unlock offline workspace"}
+              </button>
+            </form>
+          )}
 
         {/* Token Redemption Modal Overlay */}
         <RedeemTokenModal
@@ -583,7 +668,7 @@ export function LoginScreen({
           onClose={() => setIsTokenModalOpen(false)}
           organizationId={organizationId}
           supabase={supabase}
-          showToast={showToast}
+          showToast={notifyToast}
           onSuccess={() => window.location.reload()}
         />
       </div>

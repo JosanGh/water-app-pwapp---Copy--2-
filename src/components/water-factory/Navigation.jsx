@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import {
   Droplets,
   Warehouse,
@@ -47,7 +47,6 @@ export function Sidebar({
     { id: "terms", label: "Terms & Policy", icon: FileText },
   ];
 
-  // Filter navigation items using central hasPermission utility
   const visibleItems =
     productId === PRODUCTS.water.id
       ? items.filter((item) => hasPermission(role, item.id))
@@ -74,7 +73,12 @@ export function Sidebar({
               {companyName || "Company"}
             </p>
           </div>
-          <button onClick={onClose} className="sm:hidden p-1 text-[#B9CFCE]">
+          <button
+            type="button"
+            onClick={onClose}
+            aria-label="Close navigation menu"
+            className="sm:hidden p-1 text-[#B9CFCE]"
+          >
             <X size={18} />
           </button>
         </div>
@@ -89,6 +93,7 @@ export function Sidebar({
             const active = page === i.id;
             return (
               <button
+                type="button"
                 key={i.id}
                 onClick={() => {
                   setPage(i.id);
@@ -104,6 +109,7 @@ export function Sidebar({
         </nav>
         {!offlineAccessEnabled && (
           <button
+            type="button"
             onClick={onLogout}
             className="pw-nav-item flex items-center gap-2.5 px-3 py-2.5 rounded-lg text-sm text-[#B9CFCE] hover:text-white"
           >
@@ -113,6 +119,15 @@ export function Sidebar({
       </aside>
     </>
   );
+}
+
+function formatNotificationTime(ts) {
+  if (!ts) return "—";
+  if (/^\d{4}-\d{2}-\d{2}T/.test(String(ts))) {
+    const ms = new Date(ts).getTime();
+    if (Number.isFinite(ms)) return new Date(ms).toLocaleString();
+  }
+  return String(ts);
 }
 
 export function TopBar({
@@ -129,7 +144,6 @@ export function TopBar({
   onEnableOfflineAccess,
   onRemoveOfflineAccess,
 }) {
-  // Dynamically resolve role label & badge styles using getRoleMeta
   const roleMeta = getRoleMeta(session?.role);
   const [notifOpen, setNotifOpen] = useState(false);
   const [offlineDialog, setOfflineDialog] = useState("");
@@ -137,13 +151,46 @@ export function TopBar({
   const [confirmPin, setConfirmPin] = useState("");
   const [offlineError, setOfflineError] = useState("");
   const [offlineBusy, setOfflineBusy] = useState(false);
-  const notifications = data.notifications || [];
+  const notifRef = useRef(null);
+
+  const notifications = useMemo(() => {
+    const list = Array.isArray(data?.notifications) ? data.notifications : [];
+    return [...list].sort((a, b) => {
+      const timeA = Date.parse(a?.recordUpdatedAt || a?.ts || "");
+      const timeB = Date.parse(b?.recordUpdatedAt || b?.ts || "");
+      const validA = Number.isFinite(timeA) ? timeA : 0;
+      const validB = Number.isFinite(timeB) ? timeB : 0;
+      return validB - validA;
+    });
+  }, [data?.notifications]);
+
   const unreadCount = notifications.filter((n) => !n.read).length;
   const syncConfirmed =
     !offlineOnly && supabaseConfigured && online && syncStatus === "synced";
 
+  useEffect(() => {
+    if (!notifOpen) return undefined;
+    const handlePointerDown = (event) => {
+      if (notifRef.current && !notifRef.current.contains(event.target)) {
+        setNotifOpen(false);
+      }
+    };
+    const handleKeyDown = (event) => {
+      if (event.key === "Escape") {
+        setNotifOpen(false);
+      }
+    };
+    document.addEventListener("mousedown", handlePointerDown);
+    document.addEventListener("keydown", handleKeyDown);
+    return () => {
+      document.removeEventListener("mousedown", handlePointerDown);
+      document.removeEventListener("keydown", handleKeyDown);
+    };
+  }, [notifOpen]);
+
   const handleOpenNotifications = () => {
-    if (!notifOpen && unreadCount > 0) {
+    const nextOpen = !notifOpen;
+    if (nextOpen && unreadCount > 0) {
       mutate(
         (prev) => ({
           ...prev,
@@ -156,7 +203,7 @@ export function TopBar({
         "Marked all system notifications as read",
       );
     }
-    setNotifOpen(!notifOpen);
+    setNotifOpen(nextOpen);
   };
 
   const openOfflineDialog = (mode) => {
@@ -207,7 +254,9 @@ export function TopBar({
       <div className="sticky top-0 z-20 bg-[#F2F4EF] border-b border-[#DDE3DA] px-4 sm:px-6 py-3 flex items-center justify-between">
         <div className="flex items-center gap-2.5">
           <button
+            type="button"
             onClick={onMenuClick}
+            aria-label="Open navigation menu"
             className="sm:hidden w-8 h-8 rounded-lg border border-[#DDE3DA] bg-white flex items-center justify-center text-[#0B3B45]"
           >
             <Menu size={16} />
@@ -251,9 +300,11 @@ export function TopBar({
           <div className="w-8 h-8 rounded-full bg-[#0B3B45] flex items-center justify-center text-white ml-1">
             <ShieldCheck size={14} />
           </div>
-          <div className="relative">
+          <div ref={notifRef} className="relative">
             <button
+              type="button"
               onClick={handleOpenNotifications}
+              aria-label="Toggle system notifications"
               className="relative w-8 h-8 rounded-lg border border-[#DDE3DA] bg-white flex items-center justify-center text-[#0B3B45]"
             >
               <Bell size={15} />
@@ -264,23 +315,26 @@ export function TopBar({
               )}
             </button>
             {notifOpen && (
-              <div className="absolute right-0 mt-2 w-80 bg-white rounded-xl border border-[#DDE3DA] shadow-xl z-50 p-3">
+              <div className="absolute right-0 mt-2 w-80 max-w-[calc(100vw-2rem)] bg-white rounded-xl border border-[#DDE3DA] shadow-xl z-50 p-3">
                 <div className="flex items-center justify-between pb-2 border-b border-[#EDEFEA]">
                   <p className="font-bold text-xs text-[#0B3B45]">
                     System Notifications
                   </p>
-                  <button
-                    onClick={() =>
-                      mutate(
-                        (prev) => ({ ...prev, notifications: [] }),
-                        "Cleared Notifications",
-                        "",
-                      )
-                    }
-                    className="text-[10px] text-[#C4472F]"
-                  >
-                    Clear All
-                  </button>
+                  {notifications.length > 0 && (
+                    <button
+                      type="button"
+                      onClick={() =>
+                        mutate(
+                          (prev) => ({ ...prev, notifications: [] }),
+                          "Cleared Notifications",
+                          "",
+                        )
+                      }
+                      className="text-[10px] text-[#C4472F] hover:underline"
+                    >
+                      Clear All
+                    </button>
+                  )}
                 </div>
                 <div className="max-h-60 overflow-y-auto space-y-2 mt-2">
                   {notifications.length === 0 ? (
@@ -288,24 +342,24 @@ export function TopBar({
                       No notifications
                     </p>
                   ) : (
-                    notifications.map((n) => (
+                    notifications.map((n, idx) => (
                       <div
-                        key={n.id}
+                        key={n.id || idx}
                         className="p-2 bg-[#F7F8F5] rounded text-xs border border-[#EDEFEA] relative"
                       >
-                        <div className="flex justify-between items-center">
+                        <div className="flex justify-between items-center gap-2">
                           <p className="font-semibold text-[#0B3B45]">
                             {n.title}
                           </p>
                           <span
-                            className={`text-[9px] font-bold px-1.5 py-0.5 rounded ${n.read ? "text-green-700 bg-green-100" : "text-amber-800 bg-amber-100"}`}
+                            className={`text-[9px] font-bold px-1.5 py-0.5 rounded shrink-0 ${n.read ? "text-green-700 bg-green-100" : "text-amber-800 bg-amber-100"}`}
                           >
                             {n.read ? "Read" : "New"}
                           </span>
                         </div>
                         <p className="text-gray-600 mt-1">{n.msg}</p>
                         <span className="text-[9px] text-gray-400 font-mono mt-1 block">
-                          {n.ts}
+                          {formatNotificationTime(n.ts)}
                         </span>
                       </div>
                     ))
@@ -337,7 +391,10 @@ export function TopBar({
             </button>
           ) : (
             <button
+              type="button"
               onClick={onLogout}
+              aria-label="Sign out"
+              title="Sign out"
               className="w-8 h-8 rounded-lg border border-[#DDE3DA] bg-white flex items-center justify-center text-[#C4472F]"
             >
               <LogOut size={15} />

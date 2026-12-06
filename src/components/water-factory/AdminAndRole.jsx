@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import { DEFAULT_EXPENSE_CATEGORIES } from "../../lib/storage";
 import { Users, Settings2, Building } from "lucide-react";
 import { createOrganizationInvite } from "../../lib/supabaseClient";
@@ -13,15 +13,20 @@ export function AdminManagementModule({
   onLegacyBackfillComplete,
   onDownloadPendingTenantCache,
 }) {
-  const categories =
-    data?.expenseCategories || DEFAULT_EXPENSE_CATEGORIES || [];
+  const categories = Array.isArray(data?.expenseCategories)
+    ? data.expenseCategories
+    : DEFAULT_EXPENSE_CATEGORIES || [];
 
-  const [unitPrice, setUnitPrice] = useState(data?.settings?.pricePerBag || "");
+  const [unitPrice, setUnitPrice] = useState(data?.settings?.pricePerBag ?? "");
   const [newCategory, setNewCategory] = useState("");
   const [inviteEmail, setInviteEmail] = useState("");
   const [inviteRole, setInviteRole] = useState("manager");
   const [inviteCode, setInviteCode] = useState("");
+  const [inviteBusy, setInviteBusy] = useState(false);
+  const [bizBusy, setBizBusy] = useState(false);
   const [backfillBusy, setBackfillBusy] = useState(false);
+  const [confirmBackfill, setConfirmBackfill] = useState(false);
+  const [confirmRemoveCat, setConfirmRemoveCat] = useState("");
 
   const [bizName, setBizName] = useState(data?.businessDetails?.name || "");
   const [bizPhone, setBizPhone] = useState(data?.businessDetails?.phone || "");
@@ -29,6 +34,22 @@ export function AdminManagementModule({
     data?.businessDetails?.address || "",
   );
   const [bizTin, setBizTin] = useState(data?.businessDetails?.tin || "");
+
+  useEffect(() => {
+    setUnitPrice(data?.settings?.pricePerBag ?? "");
+  }, [data?.settings?.pricePerBag]);
+
+  useEffect(() => {
+    setBizName(data?.businessDetails?.name || "");
+    setBizPhone(data?.businessDetails?.phone || "");
+    setBizAddress(data?.businessDetails?.address || "");
+    setBizTin(data?.businessDetails?.tin || "");
+  }, [
+    data?.businessDetails?.name,
+    data?.businessDetails?.phone,
+    data?.businessDetails?.address,
+    data?.businessDetails?.tin,
+  ]);
 
   const isMigrationLocked =
     syncStatus === "migration_required" || syncStatus === "legacy_conflict";
@@ -56,7 +77,7 @@ export function AdminManagementModule({
         },
       }),
       "Updated Price Per Bag",
-      `GH₵ ${unitPrice} per bag`,
+      `GH₵ ${parsedPrice} per bag`,
     );
 
     showToast("Unit Price Updated!");
@@ -71,47 +92,73 @@ export function AdminManagementModule({
       );
       return;
     }
-    await onSaveBusinessDetails({
-      name: bizName,
-      phone: bizPhone,
-      address: bizAddress,
-      tin: bizTin,
-    });
-    showToast("Business Information Saved!");
+    const cleanName = bizName.trim();
+    if (!cleanName) {
+      showToast("Business Name is required!", "warn");
+      return;
+    }
+
+    setBizBusy(true);
+    try {
+      await onSaveBusinessDetails({
+        name: cleanName,
+        phone: bizPhone.trim(),
+        address: bizAddress.trim(),
+        tin: bizTin.trim(),
+      });
+      showToast("Business Information Saved!");
+    } catch (error) {
+      showToast(
+        error?.message || "Business information could not be saved.",
+        "warn",
+      );
+    } finally {
+      setBizBusy(false);
+    }
   };
 
   const handleCreateInvite = async (e) => {
     e.preventDefault();
+    if (!organization?.id) {
+      return showToast("Sign in online to invite team members.", "warn");
+    }
+    const cleanEmail = inviteEmail.trim();
+    if (!cleanEmail) {
+      return showToast("Enter the member's email address.", "warn");
+    }
+
     setInviteCode("");
+    setInviteBusy(true);
     try {
       const code = await createOrganizationInvite(
         organization.id,
-        inviteEmail,
+        cleanEmail,
         inviteRole,
       );
       setInviteCode(code);
       setInviteEmail("");
       showToast("Invite created. Share the code with the invited user.");
     } catch (error) {
-      showToast(`Invite could not be created: ${error.message}`, "warn");
+      showToast(
+        `Invite could not be created: ${error?.message || "Unknown error"}`,
+        "warn",
+      );
+    } finally {
+      setInviteBusy(false);
     }
   };
 
   const handleLegacyBackfill = async () => {
-    const approved = window.confirm(
-      "Import this company's legacy cloud records into tenant-scoped storage? Verify first that the legacy document belongs to this company. Historic authors are unknown, so imported records will be owner-stewarded. The source document will be retained and this import can only run once.",
-    );
-    if (!approved) return;
-
+    setConfirmBackfill(false);
     setBackfillBusy(true);
     try {
       await onLegacyBackfillComplete();
       showToast("Legacy records imported. The source document was retained.");
     } catch (error) {
       showToast(
-        error.message.startsWith("The legacy import completed")
+        error?.message?.startsWith("The legacy import completed")
           ? error.message
-          : `Legacy import did not complete: ${error.message}`,
+          : `Legacy import did not complete: ${error?.message || "Unknown error"}`,
         "warn",
       );
     } finally {
@@ -128,22 +175,25 @@ export function AdminManagementModule({
       );
       return;
     }
-    if (!newCategory.trim()) return;
+    const cleanCategory = newCategory.trim();
+    if (!cleanCategory) return;
 
-    if (categories.includes(newCategory.trim())) {
+    if (categories.includes(cleanCategory)) {
       return showToast("Category already exists!", "warn");
     }
 
     mutate(
-      (prev) => ({
-        ...prev,
-        expenseCategories: [
-          ...(prev?.expenseCategories || DEFAULT_EXPENSE_CATEGORIES),
-          newCategory.trim(),
-        ],
-      }),
+      (prev) => {
+        const base = Array.isArray(prev?.expenseCategories)
+          ? prev.expenseCategories
+          : DEFAULT_EXPENSE_CATEGORIES || [];
+        return {
+          ...prev,
+          expenseCategories: [...base, cleanCategory],
+        };
+      },
       "Added Expense Category",
-      newCategory.trim(),
+      cleanCategory,
     );
 
     setNewCategory("");
@@ -158,19 +208,21 @@ export function AdminManagementModule({
       );
       return;
     }
-    if (window.confirm(`Remove category "${cat}"?`)) {
-      mutate(
-        (prev) => ({
+    mutate(
+      (prev) => {
+        const base = Array.isArray(prev?.expenseCategories)
+          ? prev.expenseCategories
+          : DEFAULT_EXPENSE_CATEGORIES || [];
+        return {
           ...prev,
-          expenseCategories: (prev?.expenseCategories || []).filter(
-            (c) => c !== cat,
-          ),
-        }),
-        "Removed Expense Category",
-        cat,
-      );
-      showToast("Category removed.");
-    }
+          expenseCategories: base.filter((c) => c !== cat),
+        };
+      },
+      "Removed Expense Category",
+      cat,
+    );
+    setConfirmRemoveCat("");
+    showToast("Category removed.");
   };
 
   return (
@@ -271,13 +323,17 @@ export function AdminManagementModule({
               />
             </div>
           </div>
-          <button type="submit" className="btn-primary w-full">
-            Save Business Info
+          <button
+            type="submit"
+            disabled={bizBusy}
+            className="btn-primary w-full disabled:opacity-50"
+          >
+            {bizBusy ? "Saving..." : "Save Business Info"}
           </button>
         </form>
       </div>
 
-      {organization.role === "owner" && (
+      {organization?.role === "owner" && (
         <section className="rounded-2xl border border-amber-300 bg-amber-50 p-5 space-y-3">
           <h2 className="font-bold text-amber-950">Legacy record migration</h2>
           <p className="text-sm text-amber-900">
@@ -291,29 +347,54 @@ export function AdminManagementModule({
             importing. Pending local data has no trusted baseline and will not
             be uploaded automatically.
           </p>
-          <button
-            type="button"
-            onClick={onDownloadPendingTenantCache}
-            className="rounded-lg border border-amber-700 px-3 py-2 text-sm font-semibold text-amber-950"
-          >
-            Download pending device data
-          </button>
-          {syncStatus !== "migration_required" && (
-            <p className="text-sm font-semibold text-amber-950">
-              Import is disabled while this device has pending local changes.
-              Preserve and reconcile those changes before migrating.
-            </p>
-          )}
-          <button
-            type="button"
-            onClick={handleLegacyBackfill}
-            disabled={backfillBusy || syncStatus !== "migration_required"}
-            className="btn-primary disabled:opacity-50"
-          >
-            {backfillBusy
-              ? "Importing legacy records..."
-              : "Import verified legacy records"}
-          </button>
+          <div className="flex flex-wrap gap-2">
+            <button
+              type="button"
+              onClick={onDownloadPendingTenantCache}
+              className="rounded-lg border border-amber-700 px-3 py-2 text-sm font-semibold text-amber-950"
+            >
+              Download pending device data
+            </button>
+            {syncStatus !== "migration_required" && (
+              <p className="text-sm font-semibold text-amber-950 w-full">
+                Import is disabled while this device has pending local changes.
+                Preserve and reconcile those changes before migrating.
+              </p>
+            )}
+            {confirmBackfill ? (
+              <div className="flex flex-wrap items-center gap-2 rounded-lg bg-amber-100 p-2 border border-amber-400">
+                <span className="text-xs font-semibold text-amber-950">
+                  Run one-time legacy import now?
+                </span>
+                <button
+                  type="button"
+                  onClick={handleLegacyBackfill}
+                  disabled={backfillBusy}
+                  className="btn-primary text-xs py-1.5 px-3"
+                >
+                  Confirm Import
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setConfirmBackfill(false)}
+                  className="rounded-lg border border-amber-700 px-2.5 py-1.5 text-xs font-semibold text-amber-950"
+                >
+                  Cancel
+                </button>
+              </div>
+            ) : (
+              <button
+                type="button"
+                onClick={() => setConfirmBackfill(true)}
+                disabled={backfillBusy || syncStatus !== "migration_required"}
+                className="btn-primary disabled:opacity-50"
+              >
+                {backfillBusy
+                  ? "Importing legacy records..."
+                  : "Import verified legacy records"}
+              </button>
+            )}
+          </div>
         </section>
       )}
 
@@ -360,8 +441,12 @@ export function AdminManagementModule({
             <option value="driver">Driver</option>
           </select>
         </div>
-        <button type="submit" className="btn-primary w-full">
-          Create secure invite
+        <button
+          type="submit"
+          disabled={inviteBusy}
+          className="btn-primary w-full disabled:opacity-50"
+        >
+          {inviteBusy ? "Creating invite..." : "Create secure invite"}
         </button>
         {inviteCode && (
           <p className="break-all rounded bg-[#F7F8F5] p-3 font-mono text-xs">
@@ -395,13 +480,32 @@ export function AdminManagementModule({
               className="px-2.5 py-1 bg-[#F7F8F5] border rounded-lg text-xs flex items-center gap-1.5"
             >
               <span>{c}</span>
-              <button
-                type="button"
-                onClick={() => handleRemoveCategory(c)}
-                className="text-red-500 hover:text-red-700 font-bold text-xs"
-              >
-                ×
-              </button>
+              {confirmRemoveCat === c ? (
+                <span className="inline-flex items-center gap-1">
+                  <button
+                    type="button"
+                    onClick={() => handleRemoveCategory(c)}
+                    className="text-red-600 font-bold text-[10px] hover:underline"
+                  >
+                    Confirm
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setConfirmRemoveCat("")}
+                    className="text-gray-500 text-[10px] hover:underline"
+                  >
+                    No
+                  </button>
+                </span>
+              ) : (
+                <button
+                  type="button"
+                  onClick={() => setConfirmRemoveCat(c)}
+                  className="text-red-500 hover:text-red-700 font-bold text-xs"
+                >
+                  ×
+                </button>
+              )}
             </span>
           ))}
         </div>

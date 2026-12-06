@@ -27,13 +27,14 @@ export function ProductionModule({
   const managerBags = useMemo(() => computeManagerAcceptedBags(data), [data]);
 
   const machinesList = useMemo(() => data.machines || [], [data.machines]);
+  const rollTypesList = useMemo(() => data.rollTypes || [], [data.rollTypes]);
 
   const [operatorName, setOperatorName] = useState("");
   const [machineUnit, setMachineUnit] = useState(machinesList[0] || "");
   const [newMachineName, setNewMachineName] = useState("");
   const [isAddingMachine, setIsAddingMachine] = useState(false);
 
-  const [rollTypeId, setRollTypeId] = useState(data.rollTypes?.[0]?.id || "");
+  const [rollTypeId, setRollTypeId] = useState(rollTypesList[0]?.id || "");
   const [rollsUsedCount, setRollsUsedCount] = useState("1");
   const [weightUsed, setWeightUsed] = useState("");
   const [bagsUsedQty, setBagsUsedQty] = useState("");
@@ -49,21 +50,25 @@ export function ProductionModule({
   const [openingNotes, setOpeningNotes] = useState("");
 
   useEffect(() => {
-    if ((data.rollTypes || []).length > 0 && !rollTypeId) {
-      setRollTypeId(data.rollTypes[0].id);
+    if (
+      rollTypesList.length > 0 &&
+      (!rollTypeId || !rollTypesList.some((t) => t.id === rollTypeId))
+    ) {
+      setRollTypeId(rollTypesList[0].id);
     }
-  }, [data.rollTypes, rollTypeId]);
+  }, [rollTypesList, rollTypeId]);
 
   useEffect(() => {
-    if (machinesList.length > 0 && !machineUnit) {
+    if (
+      machinesList.length > 0 &&
+      (!machineUnit || !machinesList.includes(machineUnit))
+    ) {
       setMachineUnit(machinesList[0]);
     }
   }, [machinesList, machineUnit]);
 
-  const selectedType = (data.rollTypes || []).find((t) => t.id === rollTypeId);
-  const autoWeight = selectedType
-    ? Number(rollsUsedCount || 0) * selectedType.standardWeightKg
-    : 25;
+  const selectedType = rollTypesList.find((t) => t.id === rollTypeId);
+  const autoWeight = Number(rollsUsedCount || 0) * (selectedType?.standardWeightKg || 25);
 
   const canProduce =
     managerRolls.rollsCount > 0 && managerBags.remainingBags > 0;
@@ -71,23 +76,21 @@ export function ProductionModule({
   // Handle registering new machine unit
   const handleRegisterMachine = (e) => {
     e.preventDefault();
-    if (!newMachineName.trim()) {
+    const formattedName = newMachineName.trim();
+    if (!formattedName) {
       showToast("Please enter a valid machine unit name!", "warn");
       return;
     }
 
-    const formattedName = newMachineName.trim();
     if (machinesList.includes(formattedName)) {
       showToast("This machine is already registered!", "warn");
       return;
     }
 
-    const updatedMachines = [...machinesList, formattedName];
-
     mutate(
       (prev) => ({
         ...prev,
-        machines: updatedMachines,
+        machines: [...(prev.machines || []), formattedName],
       }),
       "Registered Machine Unit",
       `Added new production unit: ${formattedName}`,
@@ -109,21 +112,52 @@ export function ProductionModule({
       return;
     }
 
-    if (!operatorName.trim()) {
+    const cleanOperator = operatorName.trim();
+    if (!cleanOperator) {
       showToast("Please specify the Machine Operator Name!", "warn");
       return;
     }
 
+    if (!machineUnit) {
+      showToast("Register or select a Production Machine Unit first!", "warn");
+      return;
+    }
+
+    if (!rollTypeId) {
+      showToast("Select a Film Roll Type first!", "warn");
+      return;
+    }
+
     const rollCountNum = Number(rollsUsedCount);
-    const weightUsedNum = weightUsed ? Number(weightUsed) : autoWeight;
+    const weightUsedNum = weightUsed !== "" ? Number(weightUsed) : autoWeight;
+    const bagsUsedNum = Number(bagsUsedQty);
+    const actualBagsNum = Number(actualBags);
+    const leakageNum = Number(leakage || 0);
+    const freeNum = Number(freeBags || 0);
 
     if (
+      !Number.isFinite(rollCountNum) ||
+      !Number.isFinite(weightUsedNum) ||
+      !Number.isFinite(bagsUsedNum) ||
+      !Number.isFinite(actualBagsNum) ||
+      !Number.isFinite(leakageNum) ||
+      !Number.isFinite(freeNum) ||
       rollCountNum <= 0 ||
       weightUsedNum <= 0 ||
-      Number(actualBags) <= 0 ||
-      Number(bagsUsedQty) <= 0
+      actualBagsNum <= 0 ||
+      bagsUsedNum <= 0 ||
+      leakageNum < 0 ||
+      freeNum < 0
     ) {
       showToast("Please enter positive valid operational figures!", "warn");
+      return;
+    }
+
+    if (leakageNum + freeNum > actualBagsNum) {
+      showToast(
+        "Leakages plus Free Bags cannot exceed Gross Produced Bags!",
+        "warn",
+      );
       return;
     }
 
@@ -135,7 +169,7 @@ export function ProductionModule({
       return;
     }
 
-    if (Number(bagsUsedQty) > managerBags.remainingBags) {
+    if (bagsUsedNum > managerBags.remainingBags) {
       showToast(
         `Cannot use more packing bags than available (${managerBags.remainingBags} pcs)`,
         "warn",
@@ -143,10 +177,8 @@ export function ProductionModule({
       return;
     }
 
-    const netProduced = Math.max(
-      0,
-      Number(actualBags) - Number(leakage || 0) - Number(freeBags || 0),
-    );
+    const netProduced = actualBagsNum - leakageNum - freeNum;
+    const recorderName = session.name || session.userName || "Operator";
 
     mutate(
       (prev) => ({
@@ -155,17 +187,17 @@ export function ProductionModule({
           {
             id: uid(),
             date: todayISO(),
-            operatorName: operatorName.trim(),
+            operatorName: cleanOperator,
             machineUnit,
             rollTypeId,
             rollsUsedCount: rollCountNum,
             weightUsedKg: weightUsedNum,
-            bagsUsedQty: Number(bagsUsedQty),
-            actualBags: Number(actualBags),
-            leakageBags: Number(leakage || 0),
-            freeBags: Number(freeBags || 0),
+            bagsUsedQty: bagsUsedNum,
+            actualBags: actualBagsNum,
+            leakageBags: leakageNum,
+            freeBags: freeNum,
             netAvailableBags: netProduced,
-            recordedBy: session.name,
+            recordedBy: recorderName,
             recordedByUserId: session.id,
             isInitialBalance: false,
           },
@@ -175,16 +207,16 @@ export function ProductionModule({
           {
             id: uid(),
             date: todayISO(),
-            qty: Number(bagsUsedQty),
-            reason: `Production Run - ${machineUnit} (${operatorName})`,
-            usedBy: session.name,
+            qty: bagsUsedNum,
+            reason: `Production Run - ${machineUnit} (${cleanOperator})`,
+            usedBy: recorderName,
             recordedByUserId: session.id,
           },
           ...(prev.bagUsage || []),
         ],
       }),
       "Recorded Production Run",
-      `${netProduced} sellable sachet bags produced by ${operatorName}`,
+      `${netProduced} sellable sachet bags produced by ${cleanOperator}`,
     );
 
     setOperatorName("");
@@ -203,12 +235,28 @@ export function ProductionModule({
     const leakageNum = Number(openingLeakage || 0);
     const freeNum = Number(openingFreeBags || 0);
 
-    if (!grossNum || grossNum <= 0) {
-      showToast("Please enter a valid initial gross bag count!", "warn");
+    if (
+      !Number.isFinite(grossNum) ||
+      !Number.isFinite(leakageNum) ||
+      !Number.isFinite(freeNum) ||
+      grossNum <= 0 ||
+      leakageNum < 0 ||
+      freeNum < 0
+    ) {
+      showToast("Please enter valid non-negative opening stock numbers!", "warn");
       return;
     }
 
-    const netProduced = Math.max(0, grossNum - leakageNum - freeNum);
+    if (leakageNum + freeNum > grossNum) {
+      showToast(
+        "Initial Leakage plus Free Bags cannot exceed Gross Produced Bags!",
+        "warn",
+      );
+      return;
+    }
+
+    const netProduced = grossNum - leakageNum - freeNum;
+    const recorderName = session.name || session.userName || "Operator";
 
     mutate(
       (prev) => ({
@@ -227,7 +275,7 @@ export function ProductionModule({
             leakageBags: leakageNum,
             freeBags: freeNum,
             netAvailableBags: netProduced,
-            recordedBy: session.name,
+            recordedBy: recorderName,
             recordedByUserId: session.id,
             isInitialBalance: true,
             notes:
@@ -335,7 +383,11 @@ export function ProductionModule({
                         value={machineUnit}
                         onChange={(e) => setMachineUnit(e.target.value)}
                         className="inp"
+                        required
                       >
+                        {machinesList.length === 0 && (
+                          <option value="">Register a machine first</option>
+                        )}
                         {machinesList.map((m) => (
                           <option key={m} value={m}>
                             {m}
@@ -357,7 +409,10 @@ export function ProductionModule({
                       className="inp"
                       required
                     >
-                      {(data.rollTypes || []).map((t) => (
+                      {rollTypesList.length === 0 && (
+                        <option value="">No roll types configured</option>
+                      )}
+                      {rollTypesList.map((t) => (
                         <option key={t.id} value={t.id}>
                           {t.name}
                         </option>
@@ -387,11 +442,10 @@ export function ProductionModule({
                       type="number"
                       min="0.1"
                       step="0.1"
-                      value={weightUsed || autoWeight}
+                      value={weightUsed}
                       onChange={(e) => setWeightUsed(e.target.value)}
-                      placeholder={`${autoWeight} kg`}
+                      placeholder={`${autoWeight} kg (auto)`}
                       className="inp"
-                      required
                     />
                   </div>
                 </div>
@@ -428,7 +482,7 @@ export function ProductionModule({
                   </div>
                 </div>
 
-                <div className="grid sm:grid-cols-2 gap-[#1C8C9E] bg-[#F7F8F5] p-3 rounded-xl border border-[#EDEFEA]">
+                <div className="grid sm:grid-cols-2 gap-3 bg-[#F7F8F5] p-3 rounded-xl border border-[#EDEFEA]">
                   <div>
                     <label className="text-xs font-semibold text-red-700">
                       Burst / Leakage Bags
@@ -606,53 +660,43 @@ export function ProductionModule({
             </tr>
           </thead>
           <tbody>
-            {(data.productionRuns || []).map((r) => {
-              const rollsUsed = r.rollsUsedCount ?? r.rollsUsed ?? 0;
-              const weightKg = r.weightUsedKg ?? r.weightKg ?? 0;
-              const packingUsed = r.bagsUsedQty ?? r.packingBagsUsed;
-              const grossBags = r.actualBags ?? r.bagsProduced ?? 0;
-              const netBags = r.netAvailableBags ?? r.bagsProduced ?? 0;
-
-              return (
-                <tr
-                  key={r.id}
-                  className={`border-t ${r.isInitialBalance ? "bg-amber-50/40" : ""}`}
-                >
-                  <td className="p-2 font-mono">{r.date}</td>
-                  <td className="p-2 font-semibold text-[#0B3B45]">
-                    {r.operatorName || r.operator || r.recordedBy}
-                    {r.isInitialBalance && (
-                      <span className="ml-1.5 inline-flex items-center px-1.5 py-0.5 rounded text-[10px] font-medium bg-amber-100 text-amber-800">
-                        Opening Balance
-                      </span>
-                    )}
-                  </td>
-                  <td className="p-2 text-gray-600">
-                    {r.machineUnit || "Main Machine"}
-                  </td>
-                  <td className="p-2 text-right font-mono font-bold">
-                    {r.isInitialBalance
-                      ? "N/A"
-                      : `${rollsUsed} rolls (${weightKg} kg)`}
-                  </td>
-                  <td className="p-2 text-right font-mono">
-                    {r.isInitialBalance
-                      ? "N/A"
-                      : `${packingUsed ?? "N/A"} pcs`}
-                  </td>
-                  <td className="p-2 text-right font-mono">{grossBags}</td>
-                  <td className="p-2 text-right font-mono text-red-600 font-bold">
-                    {r.leakageBags || 0}
-                  </td>
-                  <td className="p-2 text-right font-mono text-amber-600 font-bold">
-                    {r.freeBags || 0}
-                  </td>
-                  <td className="p-2 text-right font-mono font-bold text-green-700">
-                    {netBags}
-                  </td>
-                </tr>
-              );
-            })}
+            {(data.productionRuns || []).map((r) => (
+              <tr
+                key={r.id}
+                className={`border-t ${r.isInitialBalance ? "bg-amber-50/40" : ""}`}
+              >
+                <td className="p-2 font-mono">{r.date}</td>
+                <td className="p-2 font-semibold text-[#0B3B45]">
+                  {r.operatorName || r.recordedBy}
+                  {r.isInitialBalance && (
+                    <span className="ml-1.5 inline-flex items-center px-1.5 py-0.5 rounded text-[10px] font-medium bg-amber-100 text-amber-800">
+                      Opening Balance
+                    </span>
+                  )}
+                </td>
+                <td className="p-2 text-gray-600">
+                  {r.machineUnit || "Main Machine"}
+                </td>
+                <td className="p-2 text-right font-mono font-bold">
+                  {r.isInitialBalance
+                    ? "N/A"
+                    : `${r.rollsUsedCount || 0} rolls (${r.weightUsedKg} kg)`}
+                </td>
+                <td className="p-2 text-right font-mono">
+                  {r.isInitialBalance ? "N/A" : `${r.bagsUsedQty ?? "N/A"} pcs`}
+                </td>
+                <td className="p-2 text-right font-mono">{r.actualBags}</td>
+                <td className="p-2 text-right font-mono text-red-600 font-bold">
+                  {r.leakageBags || 0}
+                </td>
+                <td className="p-2 text-right font-mono text-amber-600 font-bold">
+                  {r.freeBags || 0}
+                </td>
+                <td className="p-2 text-right font-mono font-bold text-green-700">
+                  {r.netAvailableBags}
+                </td>
+              </tr>
+            ))}
           </tbody>
         </table>
       </div>
@@ -676,6 +720,7 @@ export function ManagerPortal({ data, mutate, showToast, session }) {
           </p>
         </div>
         <button
+          type="button"
           onClick={() => setIsIssuanceModalOpen(true)}
           className="btn-primary flex items-center gap-2 px-4 py-2 text-sm"
         >

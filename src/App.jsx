@@ -9,6 +9,7 @@ import {
 } from "react";
 import { Droplets } from "lucide-react";
 import {
+  applySyncedMetadata,
   createOrganization,
   acceptOrganizationInvite,
   backfillOrganizationDocument,
@@ -138,7 +139,7 @@ class WorkspacePageBoundary extends Component {
       return (
         <section
           role="alert"
-          className="rounded-2xl border border-amber-300 bg-amber-50 p-6 text-amber-950"
+          className="rounded-2xl border border-amber-300 dark:border-amber-700/60 bg-amber-50 dark:bg-amber-950/40 p-6 text-amber-950 dark:text-amber-100"
         >
           <h1 className="text-lg font-bold">This page could not be loaded</h1>
           <p className="mt-2 text-sm">
@@ -191,6 +192,7 @@ export default function App() {
   const [toast, setToast] = useState(null);
   const [mobileNavOpen, setMobileNavOpen] = useState(false);
   const [showBusinessModal, setShowBusinessModal] = useState(false);
+  const [confirmLegacyReplace, setConfirmLegacyReplace] = useState(false);
   const supabaseConfigured = getSupabaseStatus().configured;
 
   const dataRef = useRef(data);
@@ -198,6 +200,7 @@ export default function App() {
   const revisionRef = useRef(0);
   const cloudBaseDataRef = useRef(null);
   const saveQueueRef = useRef(Promise.resolve());
+  const inFlightSavesRef = useRef(0);
   const offlineKeyRef = useRef(null);
   const offlineOnlyRef = useRef(false);
   const expiryReminderRunRef = useRef("");
@@ -214,10 +217,14 @@ export default function App() {
   }, []);
 
   useEffect(() => {
+    document.documentElement.classList.toggle("dark", darkMode);
+  }, [darkMode]);
+
+  useEffect(() => {
     let mounted = true;
     loadStoredDarkMode()
       .then((enabled) => {
-        if (mounted) setDarkMode(enabled);
+        if (mounted) setDarkMode(Boolean(enabled));
       })
       .catch(() => {});
     return () => {
@@ -226,16 +233,22 @@ export default function App() {
   }, []);
 
   const toggleDarkMode = useCallback(() => {
-    setDarkMode((prev) => {
-      const next = !prev;
-      setStoredDarkMode(next);
-      return next;
-    });
-  }, []);
+    const next = !darkMode;
+    setDarkMode(next);
+    setStoredDarkMode(next);
+  }, [darkMode]);
 
   useEffect(() => {
     document.title = organization?.name || "Water Operations";
   }, [organization?.name]);
+
+  useEffect(() => {
+    return () => {
+      if (toastTimerRef.current) {
+        window.clearTimeout(toastTimerRef.current);
+      }
+    };
+  }, []);
 
   useEffect(() => {
     if (!import.meta.env.DEV || !organization) return undefined;
@@ -440,6 +453,8 @@ export default function App() {
       }
       if (event === "SIGNED_OUT" && active) {
         setPasswordRecovery(false);
+        setOfflineRecoveryRequired(false);
+        setAuthError("");
         setAuthUser(null);
         setOrganization(null);
         setPlatformSubscriptionAdmin(false);
@@ -447,7 +462,7 @@ export default function App() {
         setAppData(normalizeData(emptyData));
         setLoaded(false);
       }
-    }).data.subscription;
+    })?.data?.subscription;
 
     return () => {
       active = false;
@@ -488,14 +503,27 @@ export default function App() {
         .then((result) => {
           if (result.syncResult.success) {
             revisionRef.current = result.revision;
-            cloudBaseDataRef.current = result.syncedData || nextData;
+            const syncedNext =
+              result.syncedData ||
+              (result.syncResult.updatedMeta
+                ? applySyncedMetadata(nextData, result.syncResult.updatedMeta)
+                : nextData);
+            cloudBaseDataRef.current = syncedNext;
+            if (result.syncResult.updatedMeta) {
+              setAppData(
+                applySyncedMetadata(
+                  dataRef.current,
+                  result.syncResult.updatedMeta,
+                ),
+              );
+            }
           }
           return result;
         });
       saveQueueRef.current = save.catch(() => undefined);
       return save;
     },
-    [organization],
+    [organization, setAppData],
   );
 
   const syncOrRefresh = useCallback(async () => {
@@ -509,7 +537,11 @@ export default function App() {
     }
 
     const currentStatus = syncStatusRef.current;
-    if (currentStatus === "saving" || currentStatus === "migration_required") {
+    if (
+      inFlightSavesRef.current > 0 ||
+      currentStatus === "saving" ||
+      currentStatus === "migration_required"
+    ) {
       return;
     }
 
@@ -524,7 +556,7 @@ export default function App() {
         return;
       }
 
-      if (currentStatus === "pending") {
+      if (currentStatus === "pending" || currentStatus === "error") {
         const result = await persistTenantData(dataRef.current);
         if (!result.localSuccess || !result.syncResult.success) {
           const conflict = result.syncResult.conflict;
@@ -541,7 +573,9 @@ export default function App() {
           );
           return;
         }
-        setAppSyncStatus("synced");
+        if (inFlightSavesRef.current === 0) {
+          setAppSyncStatus("synced");
+        }
         return;
       }
 
@@ -552,7 +586,11 @@ export default function App() {
         return;
       }
 
-      if (syncStatusRef.current === "saving" || syncStatusRef.current === "pending") {
+      if (
+        inFlightSavesRef.current > 0 ||
+        syncStatusRef.current === "saving" ||
+        syncStatusRef.current === "pending"
+      ) {
         return;
       }
 
@@ -627,10 +665,12 @@ export default function App() {
         : draft;
 
       setAppData(withAudit);
+      inFlightSavesRef.current += 1;
       setAppSyncStatus("saving");
 
       persistTenantData(withAudit)
         .then((result) => {
+          inFlightSavesRef.current = Math.max(0, inFlightSavesRef.current - 1);
           if (!result.localSuccess) {
             setAppSyncStatus("error");
             showToast(
@@ -653,9 +693,12 @@ export default function App() {
             }
             return;
           }
-          setAppSyncStatus("synced");
+          if (inFlightSavesRef.current === 0) {
+            setAppSyncStatus("synced");
+          }
         })
         .catch((error) => {
+          inFlightSavesRef.current = Math.max(0, inFlightSavesRef.current - 1);
           setAppSyncStatus("pending");
           showToast(`Save failed: ${error.message}`, "warn");
         });
@@ -723,7 +766,7 @@ export default function App() {
       6 * 60 * 60 * 1000,
     );
     return () => window.clearInterval(interval);
-  }, [data.notifications, loaded, mutate, organization, session]);
+  }, [loaded, mutate, organization, session]);
 
   const handleLogin = async (
     email,
@@ -731,6 +774,7 @@ export default function App() {
     selectedProductId = workspaceProductId,
   ) => {
     try {
+      setAuthError("");
       const user = await signIn(email, password);
       handleWorkspaceProductChange(selectedProductId);
       const profile = await getOfflineAccessProfile();
@@ -743,7 +787,6 @@ export default function App() {
       ) {
         setAuthUser(user);
         setOfflineRecoveryRequired(true);
-        setAuthError("");
         return;
       }
       await activateUser(user, null, null, null, selectedProductId);
@@ -759,6 +802,7 @@ export default function App() {
     selectedProductId = workspaceProductId,
   ) => {
     try {
+      setAuthError("");
       const result = await signUp(email, password);
       handleWorkspaceProductChange(selectedProductId);
       if (result.user && result.session) {
@@ -787,7 +831,13 @@ export default function App() {
         (await getOrganization(authUser.id, selectedProductId)) ||
         (await createOrganization(name, authUser.id, selectedProductId));
       handleWorkspaceProductChange(selectedProductId);
-      await activateUser(authUser, memberOrganization);
+      await activateUser(
+        authUser,
+        memberOrganization,
+        null,
+        null,
+        selectedProductId,
+      );
       showToast(`${memberOrganization.name} workspace is ready for subscription.`);
     } catch (error) {
       setAuthError(error.message);
@@ -796,9 +846,25 @@ export default function App() {
 
   const handleJoinOrganization = async (code, fullName) => {
     try {
+      setAuthError("");
       await acceptOrganizationInvite(code, fullName);
       offlineOnlyRef.current = false;
-      await activateUser(authUser, null, null, null, workspaceProductId);
+
+      let joinedOrg = await getOrganization(authUser.id, workspaceProductId);
+      let targetProductId = workspaceProductId;
+      if (!joinedOrg) {
+        for (const product of Object.values(PRODUCTS)) {
+          if (product.id === workspaceProductId) continue;
+          const candidate = await getOrganization(authUser.id, product.id);
+          if (candidate) {
+            joinedOrg = candidate;
+            targetProductId = product.id;
+            handleWorkspaceProductChange(product.id);
+            break;
+          }
+        }
+      }
+      await activateUser(authUser, joinedOrg, null, null, targetProductId);
     } catch (error) {
       setAuthError(error.message);
     }
@@ -834,14 +900,21 @@ export default function App() {
 
   const handleOfflineUnlock = async (pin) => {
     try {
+      setAuthError("");
       const snapshot = await unlockOfflineAccess(pin);
       offlineKeyRef.current = snapshot.key;
-      const user = { id: snapshot.userId, email: "" };
+      const user =
+        authUser?.id === snapshot.userId
+          ? authUser
+          : { id: snapshot.userId, email: "" };
       let loadedOffline = {
         data: snapshot.data,
         revision: snapshot.revision,
         syncStatus: snapshot.pending ? "pending" : "offline",
+        cloudData: snapshot.cloudData,
       };
+      let targetOrganization = snapshot.organization;
+
       if (navigator.onLine && authUser?.id === snapshot.userId && snapshot.pending) {
         const syncResult = await syncToSupabase(
           snapshot.data,
@@ -850,27 +923,38 @@ export default function App() {
           snapshot.cloudData,
         );
         if (syncResult.success) {
+          const syncedData = syncResult.updatedMeta
+            ? applySyncedMetadata(snapshot.data, syncResult.updatedMeta)
+            : snapshot.data;
           await updateOfflineSnapshot(
             snapshot.userId,
             snapshot.organization,
-            snapshot.data,
+            syncedData,
             syncResult.revision,
             snapshot.key,
             false,
-            snapshot.data,
+            syncedData,
           );
           loadedOffline = {
-            ...loadedOffline,
+            data: syncedData,
             revision: syncResult.revision,
             syncStatus: "synced",
-            cloudData: snapshot.data,
+            cloudData: syncedData,
           };
           offlineOnlyRef.current = false;
           setOfflineRecoveryRequired(false);
+          try {
+            const refreshedOrg = await getOrganization(
+              user.id,
+              snapshot.organization.productId,
+            );
+            if (refreshedOrg) targetOrganization = refreshedOrg;
+          } catch {
+            // Fall back to snapshot organization if refresh fails
+          }
         } else {
           offlineOnlyRef.current = true;
           loadedOffline.syncStatus = syncResult.conflict ? "conflict" : "pending";
-          loadedOffline.cloudData = snapshot.cloudData;
           setAuthError(
             syncResult.conflict
               ? "Offline data was not uploaded because the cloud copy changed. Your encrypted local entries are preserved."
@@ -879,15 +963,17 @@ export default function App() {
         }
       } else {
         offlineOnlyRef.current = true;
-        loadedOffline.cloudData = snapshot.cloudData;
       }
+
+      handleWorkspaceProductChange(targetOrganization.productId);
       await activateUser(
         user,
-        snapshot.organization,
+        targetOrganization,
         loadedOffline,
         snapshot.key,
+        targetOrganization.productId,
       );
-      await clearTenantCache(snapshot.organization.id);
+      await clearTenantCache(targetOrganization.id);
       setOfflineProfile(await getOfflineAccessProfile());
       setAppSyncStatus(loadedOffline.syncStatus);
       if (loadedOffline.syncStatus === "conflict") {
@@ -917,6 +1003,7 @@ export default function App() {
   };
 
   const handleLogout = async (offlinePin) => {
+    const providedPin = typeof offlinePin === "string" ? offlinePin : null;
     let syncWarning = "";
     if (organization) {
       await saveQueueRef.current;
@@ -926,8 +1013,8 @@ export default function App() {
         offlineProfile.organization?.id === organization.id
       ) {
         try {
-          const key = offlinePin
-            ? (await unlockOfflineAccess(offlinePin)).key
+          const key = providedPin
+            ? (await unlockOfflineAccess(providedPin)).key
             : offlineKeyRef.current;
           if (!key) {
             throw new Error(
@@ -976,6 +1063,8 @@ export default function App() {
     }
     sessionStorage.removeItem(ACTIVE_PAGE_KEY);
 
+    setOfflineRecoveryRequired(false);
+    setAuthError("");
     setAuthUser(null);
     setOrganization(null);
     setPlatformSubscriptionAdmin(false);
@@ -985,6 +1074,7 @@ export default function App() {
     setLoaded(false);
     revisionRef.current = 0;
     cloudBaseDataRef.current = null;
+    inFlightSavesRef.current = 0;
     offlineOnlyRef.current = false;
     offlineKeyRef.current = null;
     setPage("dashboard");
@@ -1037,6 +1127,7 @@ export default function App() {
   };
 
   const handleLegacyBackfillComplete = async () => {
+    if (!organization) return;
     if (
       (await hasPendingTenantCache(organization.id)) &&
       !(await hasDownloadedPendingTenantCache(organization.id))
@@ -1072,6 +1163,7 @@ export default function App() {
   };
 
   const handleDownloadPendingTenantCache = async () => {
+    if (!organization) return;
     try {
       if (!(await downloadPendingTenantCache(organization.id))) {
         showToast("There is no pending local backup on this device.", "warn");
@@ -1086,15 +1178,9 @@ export default function App() {
   };
 
   const handleUseCloudAfterLegacyConflict = async () => {
+    if (!organization) return;
     if (!(await hasDownloadedPendingTenantCache(organization.id))) {
       showToast("Download the pending device backup before continuing.", "warn");
-      return;
-    }
-    if (
-      !window.confirm(
-        "Replace this device's unsynced legacy data with the current company cloud data? The downloaded backup will remain available for manual reconciliation.",
-      )
-    ) {
       return;
     }
     try {
@@ -1110,14 +1196,17 @@ export default function App() {
       cloudBaseDataRef.current = remote.cloudData;
       setAppData(remote.data);
       setAppSyncStatus("synced");
+      setConfirmLegacyReplace(false);
       showToast("This device now has the current cloud data.");
     } catch (error) {
       showToast(`Cloud data could not be loaded: ${error.message}`, "warn");
     }
   };
 
+  let screen = null;
+
   if (authLoading) {
-    return (
+    screen = (
       <div className="min-h-screen flex items-center justify-center bg-[#0B3B45]">
         <div className="flex items-center gap-3 text-[#EAF3F1]">
           <Droplets className="animate-pulse" size={28} />
@@ -1127,34 +1216,27 @@ export default function App() {
         </div>
       </div>
     );
-  }
-
-  if (passwordRecovery) {
-    return (
-      <>
-        <LoginScreen
-          passwordRecovery
-          error={authError}
-          showToast={showToast}
-          onUpdatePassword={async (password) => {
-            try {
-              await updatePassword(password);
-              setPasswordRecovery(false);
-              await signOut();
-            } catch (error) {
-              setAuthError(error.message);
-            }
-          }}
-        />
-        {toast && <Toast msg={toast.msg} tone={toast.tone} />}
-      </>
+  } else if (passwordRecovery) {
+    screen = (
+      <LoginScreen
+        passwordRecovery
+        error={authError}
+        showToast={showToast}
+        onLogout={() => handleLogout()}
+        onUpdatePassword={async (password) => {
+          try {
+            await updatePassword(password);
+            setPasswordRecovery(false);
+            await signOut();
+          } catch (error) {
+            setAuthError(error.message);
+          }
+        }}
+      />
     );
-  }
-
-  if (platformSubscriptionAdmin && authUser) {
-    return (
+  } else if (platformSubscriptionAdmin && authUser) {
+    screen = (
       <div className="min-h-screen bg-[#F2F4EF] text-[#16211F] font-body">
-        <style dangerouslySetInnerHTML={{ __html: CSS_TOOLKIT }} />
         <header className="flex items-center justify-between bg-[#0B3B45] px-4 py-4 text-white sm:px-6">
           <div>
             <h1 className="font-bold">Platform Subscription Administration</h1>
@@ -1182,233 +1264,249 @@ export default function App() {
             />
           </Suspense>
         </main>
-        {toast && <Toast msg={toast.msg} tone={toast.tone} />}
       </div>
     );
-  }
-
-  if (!session) {
-    return (
-      <>
-        <LoginScreen
-          error={authError}
-          workspaceRequired={Boolean(authUser) && !offlineRecoveryRequired}
-          companyName={organization?.name || ""}
-          organizationId={organization?.id || null}
-          organizationRole={organization?.role || null}
-          subscriptionStatus={organization?.subscriptionStatus || null}
-          graceUntil={organization?.graceUntil || null}
-          offlineAccessAvailable={Boolean(offlineProfile) && !online}
-          offlineRecoveryRequired={offlineRecoveryRequired}
-          offlineCompanyName={offlineProfile?.organization.name || ""}
-          onLogin={handleLogin}
-          onSignUp={handleSignUp}
-          onResetPassword={requestPasswordReset}
-          onCreateOrganization={handleCreateOrganization}
-          onJoinOrganization={handleJoinOrganization}
-          onUnlockOffline={handleOfflineUnlock}
-          workspaceProductId={workspaceProductId}
-          onWorkspaceProductChange={handleWorkspaceProductChange}
-          showToast={showToast}
-        />
-        {toast && <Toast msg={toast.msg} tone={toast.tone} />}
-      </>
+  } else if (!session) {
+    screen = (
+      <LoginScreen
+        error={authError}
+        workspaceRequired={Boolean(authUser) && !offlineRecoveryRequired}
+        companyName={organization?.name || ""}
+        organizationId={organization?.id || null}
+        organizationRole={organization?.role || null}
+        subscriptionStatus={organization?.subscriptionStatus || null}
+        graceUntil={organization?.graceUntil || null}
+        offlineAccessAvailable={Boolean(offlineProfile) && !online}
+        offlineRecoveryRequired={offlineRecoveryRequired}
+        offlineCompanyName={offlineProfile?.organization.name || ""}
+        onLogin={handleLogin}
+        onSignUp={handleSignUp}
+        onResetPassword={requestPasswordReset}
+        onCreateOrganization={handleCreateOrganization}
+        onJoinOrganization={handleJoinOrganization}
+        onUnlockOffline={handleOfflineUnlock}
+        onLogout={() => handleLogout()}
+        workspaceProductId={workspaceProductId}
+        onWorkspaceProductChange={handleWorkspaceProductChange}
+        showToast={showToast}
+      />
     );
-  }
-
-  if (!loaded) {
-    return (
+  } else if (!loaded) {
+    screen = (
       <div className="min-h-screen flex items-center justify-center bg-[#0B3B45] text-white">
         Loading company data…
       </div>
     );
-  }
-
-  const isCurrentProductPage =
-    isProductPage(page) && page === organization.productId;
-  const activePage =
-    organization.productId !== PRODUCTS.water.id
-      ? organization.productId
-      : isCurrentProductPage
-        ? page
-        : hasPermission(session.role, page)
+  } else {
+    const isCurrentProductPage =
+      isProductPage(page) && page === organization.productId;
+    const activePage =
+      organization.productId !== PRODUCTS.water.id
+        ? organization.productId
+        : isCurrentProductPage
           ? page
-          : getRoleMeta(session.role).defaultLandingPage;
+          : hasPermission(session.role, page)
+            ? page
+            : getRoleMeta(session.role).defaultLandingPage;
 
-  return (
-    <div className="min-h-screen bg-[#F2F4EF] dark:bg-[#0B1417] text-[#16211F] dark:text-gray-100 font-body transition-colors">
-      <style dangerouslySetInnerHTML={{ __html: CSS_TOOLKIT }} />
-      <div className="flex">
-        <Sidebar
-          page={activePage}
-          setPage={(p) => {
-            handlePageChange(p);
-            setMobileNavOpen(false);
-          }}
-          role={session.role}
-          productId={organization.productId}
-          companyName={organization.name}
-          onLogout={handleLogout}
-          offlineAccessEnabled={
-            offlineProfile?.userId === organization.userId &&
-            offlineProfile.organization?.id === organization.id
-          }
-          open={mobileNavOpen}
-          onClose={() => setMobileNavOpen(false)}
-        />
-        <div className="flex-1 min-w-0">
-          <TopBar
-            session={session}
-            online={online}
-            supabaseConfigured={supabaseConfigured}
-            syncStatus={syncStatus}
-            onMenuClick={() => setMobileNavOpen(true)}
+    screen = (
+      <div className="min-h-screen bg-[#F2F4EF] dark:bg-[#0B1417] text-[#16211F] dark:text-gray-100 font-body transition-colors">
+        <div className="flex">
+          <Sidebar
+            page={activePage}
+            setPage={(p) => {
+              handlePageChange(p);
+              setMobileNavOpen(false);
+            }}
+            role={session.role}
+            productId={organization.productId}
+            companyName={organization.name}
             onLogout={handleLogout}
-            data={data}
-            mutate={mutate}
             offlineAccessEnabled={
               offlineProfile?.userId === organization.userId &&
               offlineProfile.organization?.id === organization.id
             }
-            offlineOnly={offlineOnlyRef.current}
-            onEnableOfflineAccess={handleEnableOfflineAccess}
-            onRemoveOfflineAccess={handleRemoveOfflineAccess}
+            open={mobileNavOpen}
+            onClose={() => setMobileNavOpen(false)}
           />
-          <main className="p-4 sm:p-6 max-w-6xl mx-auto">
-            {(syncStatus === "migration_required" ||
-              syncStatus === "legacy_conflict") && (
-              <div className="mb-5 rounded-xl border border-amber-300 bg-amber-50 p-4 text-sm text-amber-950">
-                {syncStatus === "migration_required"
-                  ? "Legacy company data must be reviewed and imported by the owner before this workspace can be edited. Open Company Settings and use “Import verified legacy records” only after confirming the old document belongs to this company."
-                  : "This device has pending data from the previous whole-document sync model. It cannot be safely merged automatically. Download a backup, then choose whether to keep the local copy for manual reconciliation or replace it with current cloud data."}
-                <div className="mt-3 flex flex-wrap gap-2">
-                  <button
-                    type="button"
-                    onClick={handleDownloadPendingTenantCache}
-                    className="rounded-lg border border-amber-700 px-3 py-2 font-semibold"
-                  >
-                    Download pending device data
-                  </button>
-                  {syncStatus === "legacy_conflict" && (
+          <div className="flex-1 min-w-0">
+            <TopBar
+              session={session}
+              online={online}
+              supabaseConfigured={supabaseConfigured}
+              syncStatus={syncStatus}
+              onMenuClick={() => setMobileNavOpen(true)}
+              onLogout={handleLogout}
+              data={data}
+              mutate={mutate}
+              offlineAccessEnabled={
+                offlineProfile?.userId === organization.userId &&
+                offlineProfile.organization?.id === organization.id
+              }
+              offlineOnly={offlineOnlyRef.current}
+              onEnableOfflineAccess={handleEnableOfflineAccess}
+              onRemoveOfflineAccess={handleRemoveOfflineAccess}
+            />
+            <main className="p-4 sm:p-6 max-w-6xl mx-auto">
+              {(syncStatus === "migration_required" ||
+                syncStatus === "legacy_conflict") && (
+                <div className="mb-5 rounded-xl border border-amber-300 bg-amber-50 p-4 text-sm text-amber-950">
+                  {syncStatus === "migration_required"
+                    ? "Legacy company data must be reviewed and imported by the owner before this workspace can be edited. Open Company Settings and use “Import verified legacy records” only after confirming the old document belongs to this company."
+                    : "This device has pending data from the previous whole-document sync model. It cannot be safely merged automatically. Download a backup, then choose whether to keep the local copy for manual reconciliation or replace it with current cloud data."}
+                  <div className="mt-3 flex flex-wrap gap-2">
                     <button
                       type="button"
-                      onClick={handleUseCloudAfterLegacyConflict}
+                      onClick={handleDownloadPendingTenantCache}
                       className="rounded-lg border border-amber-700 px-3 py-2 font-semibold"
                     >
-                      Replace with cloud data
+                      Download pending device data
                     </button>
-                  )}
-                </div>
-              </div>
-            )}
-            <WorkspacePageBoundary key={activePage}>
-              <Suspense
-                fallback={
-                  <div className="rounded-xl border border-[#DDE3DA] bg-white p-6 text-sm text-[#5B6B68]">
-                    Loading workspace...
+                    {syncStatus === "legacy_conflict" &&
+                      (confirmLegacyReplace ? (
+                        <>
+                          <button
+                            type="button"
+                            onClick={handleUseCloudAfterLegacyConflict}
+                            className="rounded-lg bg-amber-800 px-3 py-2 font-semibold text-white"
+                          >
+                            Confirm replace with cloud data
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => setConfirmLegacyReplace(false)}
+                            className="rounded-lg border border-amber-700 px-3 py-2 font-semibold"
+                          >
+                            Cancel
+                          </button>
+                        </>
+                      ) : (
+                        <button
+                          type="button"
+                          onClick={() => setConfirmLegacyReplace(true)}
+                          className="rounded-lg border border-amber-700 px-3 py-2 font-semibold"
+                        >
+                          Replace with cloud data
+                        </button>
+                      ))}
                   </div>
-                }
-              >
-                {activePage === "dashboard" &&
-                  hasPermission(session.role, "dashboard") && (
-                    <Dashboard
-                      data={data}
-                      mutate={mutate}
-                      session={session}
-                      showToast={showToast}
-                      darkMode={darkMode}
-                      toggleDarkMode={toggleDarkMode}
-                    />
+                </div>
+              )}
+              <WorkspacePageBoundary key={activePage}>
+                <Suspense
+                  fallback={
+                    <div className="rounded-xl border border-[#DDE3DA] dark:border-[#24363D] bg-white dark:bg-[#132025] p-6 text-sm text-[#5B6B68] dark:text-[#9BB0AE]">
+                      Loading workspace...
+                    </div>
+                  }
+                >
+                  {activePage === "dashboard" &&
+                    hasPermission(session.role, "dashboard") && (
+                      <Dashboard
+                        data={data}
+                        mutate={mutate}
+                        session={session}
+                        showToast={showToast}
+                        darkMode={darkMode}
+                        toggleDarkMode={toggleDarkMode}
+                      />
+                    )}
+                  {activePage === "warehouse" &&
+                    hasPermission(session.role, "warehouse") && (
+                      <WarehouseModule
+                        data={data}
+                        mutate={mutate}
+                        session={session}
+                        showToast={showToast}
+                      />
+                    )}
+                  {activePage === "production" &&
+                    hasPermission(session.role, "production") && (
+                      <ProductionModule
+                        data={data}
+                        mutate={mutate}
+                        session={session}
+                        showToast={showToast}
+                      />
+                    )}
+                  {activePage === "sales" &&
+                    hasPermission(session.role, "sales") && (
+                      <SalesModule
+                        data={data}
+                        mutate={mutate}
+                        session={session}
+                        showToast={showToast}
+                      />
+                    )}
+                  {activePage === "reports" &&
+                    hasPermission(session.role, "reports") && (
+                      <ReportsModule
+                        data={data}
+                        mutate={mutate}
+                        session={session}
+                        showToast={showToast}
+                      />
+                    )}
+                  {activePage === "admin" &&
+                    hasPermission(session.role, "admin") && (
+                      <AdminManagementModule
+                        data={data}
+                        mutate={mutate}
+                        showToast={showToast}
+                        organization={organization}
+                        syncStatus={syncStatus}
+                        onSaveBusinessDetails={handleSaveBusinessDetails}
+                        onLegacyBackfillComplete={handleLegacyBackfillComplete}
+                        onDownloadPendingTenantCache={
+                          handleDownloadPendingTenantCache
+                        }
+                      />
+                    )}
+                  {activePage === "audit" &&
+                    hasPermission(session.role, "audit") && (
+                      <AuditLog data={data} mutate={mutate} showToast={showToast} />
+                    )}
+                  {activePage === "overall-report" &&
+                    session.role === "owner" && (
+                      <OverallGeneralReportView
+                        data={data}
+                        organization={organization}
+                        session={session}
+                      />
+                    )}
+                  {activePage === "terms" && (
+                    <TermsAndPolicy companyName={organization.name} />
                   )}
-                {activePage === "warehouse" &&
-                  hasPermission(session.role, "warehouse") && (
-                    <WarehouseModule
-                      data={data}
-                      mutate={mutate}
-                      session={session}
-                      showToast={showToast}
-                    />
-                  )}
-                {activePage === "production" &&
-                  hasPermission(session.role, "production") && (
-                    <ProductionModule
-                      data={data}
-                      mutate={mutate}
-                      session={session}
-                      showToast={showToast}
-                    />
-                  )}
-                {activePage === "sales" &&
-                  hasPermission(session.role, "sales") && (
-                    <SalesModule
-                      data={data}
-                      mutate={mutate}
-                      session={session}
-                      showToast={showToast}
-                    />
-                  )}
-                {activePage === "reports" &&
-                  hasPermission(session.role, "reports") && (
-                    <ReportsModule
-                      data={data}
-                      mutate={mutate}
-                      session={session}
-                      showToast={showToast}
-                    />
-                  )}
-                {activePage === "admin" &&
-                  hasPermission(session.role, "admin") && (
-                    <AdminManagementModule
-                      data={data}
-                      mutate={mutate}
-                      showToast={showToast}
-                      organization={organization}
-                      syncStatus={syncStatus}
-                      onSaveBusinessDetails={handleSaveBusinessDetails}
-                      onLegacyBackfillComplete={handleLegacyBackfillComplete}
-                      onDownloadPendingTenantCache={
-                        handleDownloadPendingTenantCache
-                      }
-                    />
-                  )}
-                {activePage === "audit" &&
-                  hasPermission(session.role, "audit") && (
-                    <AuditLog data={data} mutate={mutate} showToast={showToast} />
-                  )}
-                {activePage === "overall-report" &&
-                  session.role === "owner" && (
-                    <OverallGeneralReportView
-                      data={data}
-                      organization={organization}
-                      session={session}
-                    />
-                  )}
-                {activePage === "terms" && (
-                  <TermsAndPolicy companyName={organization.name} />
-                )}
-                {organization.productId === PRODUCTS.electricalShop.id &&
-                  activePage === PRODUCTS.electricalShop.id && (
-                    <ElectricalShopDashboard />
-                  )}
-                {organization.productId === PRODUCTS.supermarket.id &&
-                  activePage === PRODUCTS.supermarket.id && (
-                    <SupermarketDashboard />
-                  )}
-              </Suspense>
-            </WorkspacePageBoundary>
-          </main>
+                  {organization.productId === PRODUCTS.electricalShop.id &&
+                    activePage === PRODUCTS.electricalShop.id && (
+                      <ElectricalShopDashboard />
+                    )}
+                  {organization.productId === PRODUCTS.supermarket.id &&
+                    activePage === PRODUCTS.supermarket.id && (
+                      <SupermarketDashboard />
+                    )}
+                </Suspense>
+              </WorkspacePageBoundary>
+            </main>
+          </div>
         </div>
+
+        {showBusinessModal && (
+          <BusinessDetailsModal
+            initialDetails={data.businessDetails}
+            onSave={handleSaveBusinessDetails}
+            onSkip={() => setShowBusinessModal(false)}
+          />
+        )}
       </div>
+    );
+  }
 
-      {showBusinessModal && (
-        <BusinessDetailsModal
-          initialDetails={data.businessDetails}
-          onSave={handleSaveBusinessDetails}
-          onSkip={() => setShowBusinessModal(false)}
-        />
-      )}
-
+  return (
+    <>
+      <style dangerouslySetInnerHTML={{ __html: CSS_TOOLKIT }} />
+      {screen}
       {toast && <Toast msg={toast.msg} tone={toast.tone} />}
-    </div>
+    </>
   );
 }
