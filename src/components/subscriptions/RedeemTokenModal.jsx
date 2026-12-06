@@ -1,20 +1,54 @@
 import React, { useState } from "react";
 import { Key, ShieldCheck, X, MessageSquare, Phone } from "lucide-react";
 
-export function RedeemTokenModal({ isOpen, onClose, organizationId, supabase, showToast, onSuccess }) {
+const TOKEN_REGEX = /^SUB-[A-F0-9]{12}$/;
+
+export function RedeemTokenModal({
+  isOpen,
+  onClose,
+  organizationId,
+  supabase,
+  showToast,
+  onSuccess,
+}) {
   const [tokenInput, setTokenInput] = useState("");
+  const [formError, setFormError] = useState("");
   const [busy, setBusy] = useState(false);
 
   if (!isOpen) return null;
 
+  const notify = (msg, tone) => {
+    if (typeof showToast === "function") {
+      showToast(msg, tone);
+    }
+  };
+
   const handleRedeem = async (e) => {
     e.preventDefault();
+    if (busy) return;
+
+    setFormError("");
     const cleanToken = tokenInput.trim().toUpperCase();
+
     if (!organizationId) {
-      return showToast("Sign in to the company before redeeming a token.", "warn");
+      const msg = "Sign in to the company before redeeming a token.";
+      setFormError(msg);
+      return notify(msg, "warn");
     }
-    if (!cleanToken) {
-      return showToast("Please enter a valid subscription token.", "warn");
+    if (!supabase) {
+      const msg = "Cloud authentication is unavailable.";
+      setFormError(msg);
+      return notify(msg, "warn");
+    }
+    if (typeof navigator !== "undefined" && !navigator.onLine) {
+      const msg = "Connect to the internet to redeem a subscription token.";
+      setFormError(msg);
+      return notify(msg, "warn");
+    }
+    if (!TOKEN_REGEX.test(cleanToken)) {
+      const msg = "Enter a valid token in the format SUB-XXXXXXXXXXXX (12 hex characters).";
+      setFormError(msg);
+      return notify(msg, "warn");
     }
 
     setBusy(true);
@@ -28,12 +62,15 @@ export function RedeemTokenModal({ isOpen, onClose, organizationId, supabase, sh
       );
       if (error) throw error;
 
-      showToast("Workspace subscription activated successfully!");
+      notify("Workspace subscription activated successfully!");
       setTokenInput("");
-      if (onSuccess) onSuccess();
-      onClose();
+      setFormError("");
+      onClose?.();
+      if (onSuccess) await onSuccess();
     } catch (err) {
-      showToast(err.message || "Failed to redeem token.", "warn");
+      const msg = err.message || "Failed to redeem token.";
+      setFormError(msg);
+      notify(msg, "warn");
     } finally {
       setBusy(false);
     }
@@ -43,8 +80,11 @@ export function RedeemTokenModal({ isOpen, onClose, organizationId, supabase, sh
     <div className="fixed inset-0 bg-black/60 backdrop-blur-sm flex items-center justify-center p-4 z-50">
       <div className="bg-[#F2F4EF] dark:bg-[#18262C] rounded-2xl w-full max-w-md p-6 shadow-2xl relative border border-[#DDE3DA] dark:border-[#263A42] space-y-5">
         <button
+          type="button"
           onClick={onClose}
-          className="absolute top-4 right-4 text-[#5B6B68] hover:text-[#0B3B45] dark:text-gray-400 dark:hover:text-white"
+          disabled={busy}
+          aria-label="Close modal"
+          className="absolute top-4 right-4 text-[#5B6B68] hover:text-[#0B3B45] dark:text-gray-400 dark:hover:text-white disabled:opacity-50"
         >
           <X size={20} />
         </button>
@@ -58,7 +98,8 @@ export function RedeemTokenModal({ isOpen, onClose, organizationId, supabase, sh
             Activate Workspace Subscription
           </h2>
           <p className="text-xs text-[#5B6B68] dark:text-gray-400">
-            Enter your manual activation token below to unlock your ERP workspace.
+            Enter your manual activation token below to unlock your ERP
+            workspace.
           </p>
         </div>
 
@@ -69,19 +110,32 @@ export function RedeemTokenModal({ isOpen, onClose, organizationId, supabase, sh
             <input
               type="text"
               value={tokenInput}
-              onChange={(e) => setTokenInput(e.target.value)}
-              placeholder="e.g. SUB-ABC123XYZ"
+              onChange={(e) => {
+                setTokenInput(e.target.value);
+                if (formError) setFormError("");
+              }}
+              placeholder="e.g. SUB-A1B2C3D4E5F6"
               className="inp mt-1 w-full font-mono uppercase tracking-wider text-center text-sm py-3"
               required
             />
           </label>
 
+          {formError && (
+            <p
+              role="alert"
+              className="text-xs font-semibold text-[#C4472F] dark:text-rose-400 text-center"
+            >
+              {formError}
+            </p>
+          )}
+
           <button
             type="submit"
             disabled={busy}
-            className="btn-primary w-full py-3 text-sm flex items-center justify-center gap-2 shadow-md"
+            className="btn-primary w-full py-3 text-sm flex items-center justify-center gap-2 shadow-md disabled:opacity-50"
           >
-            <ShieldCheck size={16} /> {busy ? "Verifying Token..." : "Redeem & Activate"}
+            <ShieldCheck size={16} />{" "}
+            {busy ? "Verifying Token..." : "Redeem & Activate"}
           </button>
         </form>
 

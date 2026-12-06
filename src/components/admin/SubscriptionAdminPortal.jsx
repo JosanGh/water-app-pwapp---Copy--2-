@@ -5,6 +5,7 @@ export function SubscriptionAdminPortal({ supabase, showToast }) {
   const [loading, setLoading] = useState(true);
   const [selectedPlan, setSelectedPlan] = useState("monthly");
   const [issuedToken, setIssuedToken] = useState("");
+  const [issuedValidUntil, setIssuedValidUntil] = useState(null);
   const [busyOrgId, setBusyOrgId] = useState(null);
   const [confirmTerminateId, setConfirmTerminateId] = useState(null);
 
@@ -46,21 +47,26 @@ export function SubscriptionAdminPortal({ supabase, showToast }) {
           "Secure token generation is unavailable in this browser.",
         );
       }
-      const bytes = globalThis.crypto.getRandomValues(new Uint8Array(24));
+      // 6 bytes = 12 hex characters to match SQL check: ^SUB-[A-Fa-f0-9]{12}$
+      const bytes = globalThis.crypto.getRandomValues(new Uint8Array(6));
       const token = `SUB-${Array.from(bytes, (byte) =>
         byte.toString(16).padStart(2, "0"),
       )
         .join("")
         .toUpperCase()}`;
 
-      const { error } = await supabase.rpc("admin_issue_subscription_token", {
-        p_organization_id: orgId,
-        p_plan_type: selectedPlan,
-        p_token: token,
-      });
+      const { data: validUntil, error } = await supabase.rpc(
+        "admin_issue_subscription_token",
+        {
+          p_organization_id: orgId,
+          p_plan_type: selectedPlan,
+          p_token: token,
+        },
+      );
       if (error) throw error;
 
       setIssuedToken(token);
+      setIssuedValidUntil(validUntil || null);
       notify(
         "Subscription token created. Copy it now; it will not be shown again.",
       );
@@ -85,6 +91,7 @@ export function SubscriptionAdminPortal({ supabase, showToast }) {
       if (error) throw error;
       notify("Subscription terminated successfully.");
       setIssuedToken("");
+      setIssuedValidUntil(null);
       setConfirmTerminateId(null);
       await fetchTenants();
     } catch (error) {
@@ -121,7 +128,10 @@ export function SubscriptionAdminPortal({ supabase, showToast }) {
       {issuedToken && (
         <section className="rounded-xl border border-amber-300 dark:border-amber-700 bg-amber-50 dark:bg-amber-950/40 p-4 text-amber-950 dark:text-amber-100">
           <p className="text-sm font-semibold">
-            Copy this token now. It is shown only once and expires in 30 days.
+            Copy this token now. It is shown only once and{" "}
+            {issuedValidUntil
+              ? `expires on ${new Date(issuedValidUntil).toLocaleDateString()}.`
+              : "expires in 15 days."}
           </p>
           <code className="mt-2 block break-all rounded-lg bg-white dark:bg-[#121E23] text-[#16211F] dark:text-amber-200 p-3 font-mono text-sm border border-amber-200 dark:border-amber-800">
             {issuedToken}
