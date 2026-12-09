@@ -1,7 +1,9 @@
 import {
   syncToSupabase,
   fetchFromSupabase,
+  applySyncedMetadata,
 } from "./supabaseClient.js";
+import { getProduct } from "../config/products";
 import { idbGet, idbSet, idbDelete } from "./indexedDb.js";
 
 export const DEFAULT_EXPENSE_CATEGORIES = [
@@ -399,7 +401,7 @@ export async function getCachedOrganizationContext(userId) {
     organization?.userId !== userId ||
     typeof organization.id !== "string" ||
     typeof organization.name !== "string" ||
-    organization.productId !== "water" ||
+    !getProduct(organization.productId) ||
     typeof organization.userName !== "string" ||
     !validRoles.includes(organization.role)
   ) {
@@ -680,8 +682,8 @@ export async function loadData(organization) {
         }
         const refreshed = await fetchFromSupabase(organization);
         const syncedData = refreshed.success
-          ? normalizeData(refreshed.data)
-          : applySyncedMetadataToData(localCache.data, syncResult.updatedMeta);
+        ? normalizeData(refreshed.data)
+        : applySyncedMetadata(localCache.data, syncResult.updatedMeta);
         await writeTenantCache(
           tenantStorageKey,
           syncedData,
@@ -846,7 +848,7 @@ export async function saveData(
       cloudBaseline,
     );
     if (syncResult.success) {
-      syncedData = applySyncedMetadataToData(normalized, syncResult.updatedMeta);
+      syncedData = applySyncedMetadata(normalized, syncResult.updatedMeta);
       await writeTenantCache(
         tenantStorageKey,
         syncedData,

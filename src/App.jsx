@@ -568,7 +568,9 @@ export default function App() {
               ? `Local save failed: ${result.localError?.message || "storage write failed"}`
               : conflict
                 ? "Sync conflict: local entries are preserved and were not uploaded."
-                : "Cloud sync failed. Your local entries are still saved on this device.",
+                : result.syncResult.error?.message
+                  ? `Cloud sync failed: ${result.syncResult.error.message}`
+                  : "Cloud sync failed. Your local entries are still saved on this device.",
             "warn",
           );
           return;
@@ -869,6 +871,45 @@ export default function App() {
       setAuthError(error.message);
     }
   };
+
+  const handleSubscriptionRedeemed = useCallback(async () => {
+    if (!authUser) return;
+    try {
+      setAuthError("");
+      let targetProductId = organization?.productId || workspaceProductId;
+      let updatedOrg = await getOrganization(authUser.id, targetProductId);
+
+      if (!updatedOrg) {
+        for (const product of Object.values(PRODUCTS)) {
+          if (product.id === targetProductId) continue;
+          const candidate = await getOrganization(authUser.id, product.id);
+          if (candidate) {
+            updatedOrg = candidate;
+            targetProductId = product.id;
+            break;
+          }
+        }
+      }
+
+      if (!updatedOrg) {
+        window.location.reload();
+        return;
+      }
+
+      handleWorkspaceProductChange(targetProductId);
+      await activateUser(authUser, updatedOrg, null, null, targetProductId);
+      showToast("Subscription activated.");
+    } catch (error) {
+      setAuthError(error.message || "Could not refresh subscription status.");
+    }
+  }, [
+    activateUser,
+    authUser,
+    handleWorkspaceProductChange,
+    organization?.productId,
+    showToast,
+    workspaceProductId,
+  ]);
 
   const handleEnableOfflineAccess = async (pin) => {
     try {
@@ -1284,6 +1325,7 @@ export default function App() {
         onResetPassword={requestPasswordReset}
         onCreateOrganization={handleCreateOrganization}
         onJoinOrganization={handleJoinOrganization}
+        onSubscriptionRedeemed={handleSubscriptionRedeemed}
         onUnlockOffline={handleOfflineUnlock}
         onLogout={() => handleLogout()}
         workspaceProductId={workspaceProductId}

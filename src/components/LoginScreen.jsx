@@ -44,6 +44,7 @@ export function LoginScreen({
   onResetPassword,
   onCreateOrganization,
   onJoinOrganization,
+  onSubscriptionRedeemed = null,
   onUpdatePassword,
   onLogout = null,
   offlineAccessAvailable = false,
@@ -77,6 +78,12 @@ export function LoginScreen({
     setSelectedWorkspaceProduct(workspaceProductId);
   }, [workspaceProductId]);
 
+  const switchView = (nextView) => {
+    setView(nextView);
+    setMessage("");
+    setFormError("");
+  };
+
   const notifyToast = (msg, tone = "ok") => {
     if (typeof showToast === "function") {
       showToast(msg, tone);
@@ -104,7 +111,7 @@ export function LoginScreen({
 
   const handleLogin = (event) => {
     event.preventDefault();
-    run(() => onLogin(email, password));
+    run(() => onLogin(email, password, selectedWorkspaceProduct));
   };
 
   const handleSignUp = (event) => {
@@ -210,7 +217,7 @@ export function LoginScreen({
         {view === "terms" ? (
           <TermsAndPolicy
             companyName={companyName}
-            onBack={() => setView("login")}
+            onBack={() => switchView("login")}
           />
         ) : passwordRecovery ? (
           <form onSubmit={handleUpdatePassword} className="space-y-4">
@@ -252,6 +259,14 @@ export function LoginScreen({
               disabled={busy}
             >
               {busy ? "Updating…" : "Update password"}
+            </button>
+            <button
+              type="button"
+              onClick={handleSignOutWorkspace}
+              disabled={busy}
+              className="w-full text-xs text-[#0B3B45] hover:underline"
+            >
+              Cancel and return to sign in
             </button>
           </form>
         ) : workspaceRequired && workspaceMode === "join" ? (
@@ -312,7 +327,6 @@ export function LoginScreen({
           </form>
         ) : workspaceRequired ? (
           <div className="space-y-4">
-            {/* Subscription Required & WhatsApp/Call Support Box */}
             <div className="bg-white dark:bg-[#18262C] p-6 rounded-2xl border border-[#EDEFEA] dark:border-[#263A42] text-center space-y-4">
               <div className="w-16 h-16 mx-auto rounded-xl overflow-hidden bg-[#1C8C9E] p-1 flex items-center justify-center shadow-md">
                 <img
@@ -382,7 +396,6 @@ export function LoginScreen({
               </div>
             </div>
 
-            {/* Create Company Form */}
             {!organizationId && (
               <form
                 onSubmit={handleCreateOrganization}
@@ -482,7 +495,7 @@ export function LoginScreen({
             </button>
             <button
               type="button"
-              onClick={() => setView("login")}
+              onClick={() => switchView("login")}
               className="w-full text-xs text-[#0B3B45] hover:underline"
             >
               Back to sign in
@@ -553,22 +566,14 @@ export function LoginScreen({
                 <>
                   <button
                     type="button"
-                    onClick={() => {
-                      setView("reset");
-                      setMessage("");
-                      setFormError("");
-                    }}
+                    onClick={() => switchView("reset")}
                     className="text-xs text-gray-600 hover:underline flex items-center justify-center gap-1"
                   >
                     <Mail size={13} /> Send password reset email
                   </button>
                   <button
                     type="button"
-                    onClick={() => {
-                      setView("signup");
-                      setMessage("");
-                      setFormError("");
-                    }}
+                    onClick={() => switchView("signup")}
                     className="text-xs text-[#0B3B45] hover:underline"
                   >
                     Create a new company account
@@ -577,11 +582,7 @@ export function LoginScreen({
               ) : (
                 <button
                   type="button"
-                  onClick={() => {
-                    setView("login");
-                    setMessage("");
-                    setFormError("");
-                  }}
+                  onClick={() => switchView("login")}
                   className="text-xs text-[#0B3B45] hover:underline"
                 >
                   Already registered? Sign in
@@ -589,7 +590,7 @@ export function LoginScreen({
               )}
               <button
                 type="button"
-                onClick={() => setView("terms")}
+                onClick={() => switchView("terms")}
                 className="text-xs text-[#0B3B45] hover:underline"
               >
                 Read Terms & Policy
@@ -662,14 +663,17 @@ export function LoginScreen({
             </form>
           )}
 
-        {/* Token Redemption Modal Overlay */}
         <RedeemTokenModal
           isOpen={isTokenModalOpen}
           onClose={() => setIsTokenModalOpen(false)}
           organizationId={organizationId}
           supabase={supabase}
           showToast={notifyToast}
-          onSuccess={() => window.location.reload()}
+          onSuccess={() =>
+            typeof onSubscriptionRedeemed === "function"
+              ? onSubscriptionRedeemed()
+              : window.location.reload()
+          }
         />
       </div>
     </div>
