@@ -356,32 +356,63 @@ export default function App() {
 
   useEffect(() => {
     if (!session || !organization) return undefined;
-    const accessEndsAt =
+
+    if (
+      organization.subscriptionStatus === "active" &&
+      organization.subscriptionPlan === "one-time" &&
+      !organization.expiresAt
+    ) {
+      return undefined;
+    }
+
+    const candidates =
       organization.subscriptionStatus === "active"
-        ? organization.graceUntil || organization.expiresAt
+        ? [organization.expiresAt, organization.graceUntil]
         : organization.subscriptionStatus === "grace_period"
-          ? organization.graceUntil
-          : null;
-    if (!accessEndsAt) return undefined;
+          ? [organization.graceUntil]
+          : [];
 
-    const remainingMs = new Date(accessEndsAt).getTime() - Date.now();
-    if (!Number.isFinite(remainingMs)) return undefined;
-    const timeout = window.setTimeout(() => {
-      setSession(null);
-      setAppData(normalizeData(emptyData));
-      setAppSyncStatus("idle");
-      setOrganization((current) =>
-        current
-          ? {
-              ...current,
-              subscriptionStatus: "expired",
-              hasSubscriptionAccess: false,
-            }
-          : current,
+    const validEndTimes = candidates
+      .filter(Boolean)
+      .map((value) => new Date(value).getTime())
+      .filter((ms) => Number.isFinite(ms));
+
+    if (!validEndTimes.length) return undefined;
+
+    const accessEndMs = Math.max(...validEndTimes);
+    const MAX_TIMEOUT_MS = 2_147_483_647; // ~24.85 days (32-bit setTimeout limit)
+    let timeoutId = null;
+
+    const scheduleExpirationCheck = () => {
+      const remainingMs = accessEndMs - Date.now();
+      if (remainingMs <= 0) {
+        setSession(null);
+        setAppData(normalizeData(emptyData));
+        setAppSyncStatus("idle");
+        setOrganization((current) =>
+          current
+            ? {
+                ...current,
+                subscriptionStatus: "expired",
+                hasSubscriptionAccess: false,
+              }
+            : current,
+        );
+        return;
+      }
+      timeoutId = window.setTimeout(
+        scheduleExpirationCheck,
+        Math.min(remainingMs, MAX_TIMEOUT_MS),
       );
-    }, Math.max(0, remainingMs));
+    };
 
-    return () => window.clearTimeout(timeout);
+    scheduleExpirationCheck();
+
+    return () => {
+      if (timeoutId !== null) {
+        window.clearTimeout(timeoutId);
+      }
+    };
   }, [organization, session, setAppData, setAppSyncStatus]);
 
   const showToast = useCallback((msg, tone = "ok") => {
