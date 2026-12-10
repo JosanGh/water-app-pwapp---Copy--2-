@@ -288,6 +288,7 @@ function createEmptyRecordData() {
     settings: {},
     expenseCategories: [],
     rollTypes: [],
+    bagTypes: [],
     machines: [],
     ...Object.fromEntries(
       RECORD_COLLECTIONS.filter((collection) => collection !== "machines").map(
@@ -414,12 +415,15 @@ export function buildOrganizationRecordChanges(
     settings: previous.settings || {},
     expenseCategories: previous.expenseCategories || [],
     rollTypes: previous.rollTypes || [],
+    bagTypes: previous.bagTypes || [],
+
   };
   const nextSettings = {
     businessDetails: nextData?.businessDetails || {},
     settings: nextData?.settings || {},
     expenseCategories: nextData?.expenseCategories || [],
     rollTypes: nextData?.rollTypes || [],
+    bagTypes: nextData?.bagTypes || [],
   };
   if (
     includeSettings ||

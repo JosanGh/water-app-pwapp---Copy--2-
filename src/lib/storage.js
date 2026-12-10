@@ -26,25 +26,6 @@ const OFFLINE_USER_KEY = "water-app-offline-user";
 const OFFLINE_PIN_ITERATIONS = 310000;
 const LEGACY_EXPORT_KEY = "water-app-legacy-exported";
 
-const DEDUPED_RECORD_COLLECTIONS = [
-  "rollTypes",
-  "intake",
-  "issuance",
-  "bagTypes",
-  "bagIntake",
-  "bagIssuance",
-  "bagUsage",
-  "productionRuns",
-  "sales",
-  "debtPayments",
-  "expenses",
-  "adminExpenses",
-  "bankDeposits",
-  "adminbankDeposits",
-  "notifications",
-  "auditLog",
-];
-
 function dedupeArray(items, seenKey = "id") {
   if (!Array.isArray(items)) return [];
   const seen = new Set();
@@ -104,45 +85,6 @@ async function readMigratedString(key) {
   await idbSet(key, legacyRaw);
   removeLegacyLocalStorage(key);
   return legacyRaw;
-}
-
-function applySyncedMetadataToData(data, updatedMeta) {
-  if (!updatedMeta || !data) return data;
-  const next = { ...data };
-  const recordsMap = updatedMeta.records || updatedMeta;
-
-  for (const collection of DEDUPED_RECORD_COLLECTIONS) {
-    const colMeta = recordsMap?.[collection];
-    if (!colMeta || !Array.isArray(next[collection])) continue;
-    next[collection] = next[collection].map((item) => {
-      if (!item || item.id == null) return item;
-      const ts =
-        colMeta instanceof Map ? colMeta.get(String(item.id)) : colMeta[String(item.id)];
-      return ts ? { ...item, recordUpdatedAt: ts } : item;
-    });
-  }
-
-  if (recordsMap?.machines && next.machineRecordMetadata) {
-    const nextMachineMeta = { ...next.machineRecordMetadata };
-    for (const [name, meta] of Object.entries(nextMachineMeta)) {
-      const id = String(meta?.id || name);
-      const ts =
-        recordsMap.machines instanceof Map
-          ? recordsMap.machines.get(id)
-          : recordsMap.machines[id];
-      if (ts) {
-        nextMachineMeta[name] = { ...meta, recordUpdatedAt: ts };
-      }
-    }
-    next.machineRecordMetadata = nextMachineMeta;
-  }
-
-  if (updatedMeta.settingsUpdatedAt || updatedMeta.organizationSettingsRecordUpdatedAt) {
-    next.organizationSettingsRecordUpdatedAt =
-      updatedMeta.settingsUpdatedAt || updatedMeta.organizationSettingsRecordUpdatedAt;
-  }
-
-  return next;
 }
 
 export function isValidOfflinePin(pin) {

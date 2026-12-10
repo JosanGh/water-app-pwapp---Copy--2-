@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef, useState } from "react";
+import { memo, useEffect, useMemo, useRef, useState } from "react";
 import {
   Droplets,
   Warehouse,
@@ -15,12 +15,100 @@ import {
   KeyRound,
   FileText,
   ClipboardList,
+  ShoppingCart,
+  Package,
+  Receipt,
+  BarChart3,
+  Settings2,
+  Zap,
 } from "lucide-react";
 import { getRoleMeta, hasPermission } from "../../config/roles";
 import { getProduct, PRODUCTS } from "../../config/products";
 import { isValidOfflinePin } from "../../lib/storage";
 
-export function Sidebar({
+const WATER_NAV_ITEMS = [
+  { id: "dashboard", label: "Dashboard", icon: Factory },
+  { id: "warehouse", label: "Warehouse & Packing", icon: Warehouse },
+  { id: "production", label: "Production Logs", icon: Droplets },
+  { id: "sales", label: "Sales & Cash", icon: Wallet },
+  { id: "reports", label: "Reports & Drivers", icon: FileBarChart },
+  { id: "admin", label: "Admin & Users", icon: KeyRound },
+  { id: "audit", label: "Audit Trail", icon: ShieldCheck },
+  {
+    id: "overall-report",
+    label: "Overall General Report",
+    icon: ClipboardList,
+  },
+  { id: "terms", label: "Terms & Policy", icon: FileText },
+];
+
+const SUPERMARKET_NAV_ITEMS = [
+  {
+    id: "supermarket:pos",
+    label: "POS Checkout",
+    icon: ShoppingCart,
+    roles: ["owner", "manager", "cashier"],
+  },
+  {
+    id: "supermarket:inventory",
+    label: "Inventory & Expiry",
+    icon: Package,
+    roles: ["owner", "manager"],
+  },
+  {
+    id: "supermarket:cashbook",
+    label: "Sales & Cashbook",
+    icon: Receipt,
+    roles: ["owner", "manager", "cashier"],
+  },
+  {
+    id: "supermarket:reports",
+    label: "Overview & Reports",
+    icon: BarChart3,
+    roles: ["owner", "manager"],
+  },
+  {
+    id: "supermarket:settings",
+    label: "Store & Team",
+    icon: Settings2,
+    roles: ["owner"],
+  },
+  {
+    id: "audit",
+    label: "Audit Trail",
+    icon: ShieldCheck,
+    roles: ["owner"],
+  },
+  {
+    id: "terms",
+    label: "Terms & Policy",
+    icon: FileText,
+    roles: ["owner", "manager", "cashier", "driver"],
+  },
+];
+
+const ELECTRICAL_NAV_ITEMS = [
+  {
+    id: "electrical-shop",
+    label: "Electrical Shop",
+    icon: Zap,
+    roles: ["owner", "manager", "cashier", "driver"],
+  },
+  {
+    id: "audit",
+    label: "Audit Trail",
+    icon: ShieldCheck,
+    roles: ["owner"],
+  },
+  {
+    id: "terms",
+    label: "Terms & Policy",
+    icon: FileText,
+    roles: ["owner", "manager", "cashier", "driver"],
+  },
+];
+
+export const Sidebar = memo(function Sidebar({
   page,
   setPage,
   role,
@@ -31,27 +119,31 @@ export function Sidebar({
   onClose,
   offlineAccessEnabled = false,
 }) {
-  const items = [
-    { id: "dashboard", label: "Dashboard", icon: Factory },
-    { id: "warehouse", label: "Warehouse & Packing", icon: Warehouse },
-    { id: "production", label: "Production Logs", icon: Droplets },
-    { id: "sales", label: "Sales & Cash", icon: Wallet },
-    { id: "reports", label: "Reports & Drivers", icon: FileBarChart },
-    { id: "admin", label: "Admin & Users", icon: KeyRound },
-    { id: "audit", label: "Audit Trail", icon: ShieldCheck },
-    {
-      id: "overall-report",
-      label: "Overall General Report",
-      icon: ClipboardList,
-    },
-    { id: "terms", label: "Terms & Policy", icon: FileText },
-  ];
-
-  const visibleItems =
-    productId === PRODUCTS.water.id
-      ? items.filter((item) => hasPermission(role, item.id))
-      : [];
+  const normalizedRole = String(role || "").toLowerCase();
   const currentProduct = getProduct(productId);
+
+  const visibleItems = useMemo(() => {
+    if (productId === PRODUCTS.supermarket.id) {
+      return SUPERMARKET_NAV_ITEMS.filter((item) =>
+        item.roles.includes(normalizedRole),
+      );
+    }
+    if (productId === PRODUCTS.electricalShop.id) {
+      return ELECTRICAL_NAV_ITEMS.filter((item) =>
+        item.roles.includes(normalizedRole),
+      );
+    }
+    return WATER_NAV_ITEMS.filter((item) =>
+      hasPermission(normalizedRole, item.id),
+    );
+  }, [normalizedRole, productId]);
+
+  const BrandIcon =
+    productId === PRODUCTS.supermarket.id
+      ? ShoppingCart
+      : productId === PRODUCTS.electricalShop.id
+        ? Zap
+        : Droplets;
 
   return (
     <>
@@ -65,13 +157,20 @@ export function Sidebar({
         className={`pw-sidebar fixed sm:static inset-y-0 left-0 z-40 flex flex-col w-64 sm:w-60 shrink-0 min-h-screen px-3 py-4 transition-transform ${open ? "translate-x-0" : "-translate-x-full sm:translate-x-0"}`}
       >
         <div className="flex items-center justify-between px-2 mb-6">
-          <div className="flex items-center gap-2">
-            <div className="w-8 h-8 rounded-lg bg-[#1C8C9E] flex items-center justify-center">
-              <Droplets size={16} className="text-[#0B3B45]" />
+          <div className="flex items-center gap-2 min-w-0">
+            <div className="w-8 h-8 rounded-lg bg-[#1C8C9E] flex items-center justify-center shrink-0">
+              <BrandIcon size={16} className="text-[#0B3B45]" />
             </div>
-            <p className="font-display font-800 text-[15px] text-[#F2F4EF]">
-              {companyName || "Company"}
-            </p>
+            <div className="min-w-0">
+              <p className="font-display font-extrabold text-[15px] text-[#F2F4EF] truncate">
+                {companyName || "Company"}
+              </p>
+              {currentProduct && (
+                <p className="text-[10px] uppercase tracking-wider text-[#B9CFCE] truncate">
+                  {currentProduct.name}
+                </p>
+              )}
+            </div>
           </div>
           <button
             type="button"
@@ -82,12 +181,8 @@ export function Sidebar({
             <X size={18} />
           </button>
         </div>
+
         <nav className="flex-1 space-y-1">
-          {currentProduct && productId !== PRODUCTS.water.id && (
-            <p className="px-3 py-2 text-xs font-semibold text-[#B9CFCE]">
-              {currentProduct.name} workspace
-            </p>
-          )}
           {visibleItems.map((i) => {
             const Icon = i.icon;
             const active = page === i.id;
@@ -107,6 +202,7 @@ export function Sidebar({
             );
           })}
         </nav>
+
         {!offlineAccessEnabled && (
           <button
             type="button"
@@ -119,13 +215,18 @@ export function Sidebar({
       </aside>
     </>
   );
-}
+});
+
+const NOTIF_FORMATTER = new Intl.DateTimeFormat(undefined, {
+  dateStyle: "short",
+  timeStyle: "short",
+});
 
 function formatNotificationTime(ts) {
   if (!ts) return "—";
   if (/^\d{4}-\d{2}-\d{2}T/.test(String(ts))) {
-    const ms = new Date(ts).getTime();
-    if (Number.isFinite(ms)) return new Date(ms).toLocaleString();
+    const ms = Date.parse(ts);
+    if (Number.isFinite(ms)) return NOTIF_FORMATTER.format(ms);
   }
   return String(ts);
 }
@@ -153,31 +254,38 @@ export function TopBar({
   const [offlineBusy, setOfflineBusy] = useState(false);
   const notifRef = useRef(null);
 
-  const notifications = useMemo(() => {
+  const { notifications, unreadCount } = useMemo(() => {
     const list = Array.isArray(data?.notifications) ? data.notifications : [];
-    return [...list].sort((a, b) => {
-      const timeA = Date.parse(a?.recordUpdatedAt || a?.ts || "");
-      const timeB = Date.parse(b?.recordUpdatedAt || b?.ts || "");
-      const validA = Number.isFinite(timeA) ? timeA : 0;
-      const validB = Number.isFinite(timeB) ? timeB : 0;
-      return validB - validA;
-    });
+    let unread = 0;
+    const mapped = list
+      .map((n, index) => {
+        if (!n.read) unread += 1;
+        const parsedMs = Date.parse(n?.recordUpdatedAt || n?.ts || "");
+        return {
+          ...n,
+          _key: n.id || index,
+          _sortMs: Number.isFinite(parsedMs) ? parsedMs : 0,
+          _timeLabel: formatNotificationTime(n.ts),
+        };
+      })
+      .sort((a, b) => b._sortMs - a._sortMs);
+    return { notifications: mapped, unreadCount: unread };
   }, [data?.notifications]);
 
-  const unreadCount = notifications.filter((n) => !n.read).length;
   const syncConfirmed =
     !offlineOnly && supabaseConfigured && online && syncStatus === "synced";
 
   useEffect(() => {
-    if (!notifOpen) return undefined;
+    if (!notifOpen && !offlineDialog) return undefined;
     const handlePointerDown = (event) => {
-      if (notifRef.current && !notifRef.current.contains(event.target)) {
+      if (notifOpen && notifRef.current && !notifRef.current.contains(event.target)) {
         setNotifOpen(false);
       }
     };
     const handleKeyDown = (event) => {
       if (event.key === "Escape") {
-        setNotifOpen(false);
+        if (notifOpen) setNotifOpen(false);
+        if (offlineDialog && !offlineBusy) setOfflineDialog("");
       }
     };
     document.addEventListener("mousedown", handlePointerDown);
@@ -186,7 +294,7 @@ export function TopBar({
       document.removeEventListener("mousedown", handlePointerDown);
       document.removeEventListener("keydown", handleKeyDown);
     };
-  }, [notifOpen]);
+  }, [notifOpen, offlineBusy, offlineDialog]);
 
   const handleOpenNotifications = () => {
     const nextOpen = !notifOpen;
@@ -215,6 +323,7 @@ export function TopBar({
 
   const handleOfflineSubmit = async (event) => {
     event.preventDefault();
+    if (offlineBusy) return;
     if (offlineDialog !== "logout" && !isValidOfflinePin(offlinePin)) {
       setOfflineError(
         "Choose a 6-character PIN using letters and/or numbers. Avoid repeated or sequential characters.",
@@ -251,13 +360,13 @@ export function TopBar({
 
   return (
     <>
-      <div className="sticky top-0 z-20 bg-[#F2F4EF] border-b border-[#DDE3DA] px-4 sm:px-6 py-3 flex items-center justify-between">
+      <div className="sticky top-0 z-20 bg-[#F2F4EF] dark:bg-[#0E191D] border-b border-[#DDE3DA] dark:border-[#24363D] px-4 sm:px-6 py-3 flex items-center justify-between">
         <div className="flex items-center gap-2.5">
           <button
             type="button"
             onClick={onMenuClick}
             aria-label="Open navigation menu"
-            className="sm:hidden w-8 h-8 rounded-lg border border-[#DDE3DA] bg-white flex items-center justify-center text-[#0B3B45]"
+            className="sm:hidden w-8 h-8 rounded-lg border border-[#DDE3DA] dark:border-[#24363D] bg-white dark:bg-[#132025] flex items-center justify-center text-[#0B3B45] dark:text-gray-100"
           >
             <Menu size={16} />
           </button>
@@ -305,7 +414,7 @@ export function TopBar({
               type="button"
               onClick={handleOpenNotifications}
               aria-label="Toggle system notifications"
-              className="relative w-8 h-8 rounded-lg border border-[#DDE3DA] bg-white flex items-center justify-center text-[#0B3B45]"
+              className="relative w-8 h-8 rounded-lg border border-[#DDE3DA] dark:border-[#24363D] bg-white dark:bg-[#132025] flex items-center justify-center text-[#0B3B45] dark:text-gray-100"
             >
               <Bell size={15} />
               {unreadCount > 0 && (
@@ -315,9 +424,9 @@ export function TopBar({
               )}
             </button>
             {notifOpen && (
-              <div className="absolute right-0 mt-2 w-80 max-w-[calc(100vw-2rem)] bg-white rounded-xl border border-[#DDE3DA] shadow-xl z-50 p-3">
-                <div className="flex items-center justify-between pb-2 border-b border-[#EDEFEA]">
-                  <p className="font-bold text-xs text-[#0B3B45]">
+              <div className="absolute right-0 mt-2 w-80 max-w-[calc(100vw-2rem)] bg-white dark:bg-[#132025] rounded-xl border border-[#DDE3DA] dark:border-[#24363D] shadow-xl z-50 p-3">
+                <div className="flex items-center justify-between pb-2 border-b border-[#EDEFEA] dark:border-[#24363D]">
+                  <p className="font-bold text-xs text-[#0B3B45] dark:text-gray-100">
                     System Notifications
                   </p>
                   {notifications.length > 0 && (
@@ -342,13 +451,13 @@ export function TopBar({
                       No notifications
                     </p>
                   ) : (
-                    notifications.map((n, idx) => (
+                    notifications.map((n) => (
                       <div
-                        key={n.id || idx}
-                        className="p-2 bg-[#F7F8F5] rounded text-xs border border-[#EDEFEA] relative"
+                        key={n._key}
+                        className="p-2 bg-[#F7F8F5] dark:bg-[#0B1417] rounded text-xs border border-[#EDEFEA] dark:border-[#24363D] relative"
                       >
                         <div className="flex justify-between items-center gap-2">
-                          <p className="font-semibold text-[#0B3B45]">
+                          <p className="font-semibold text-[#0B3B45] dark:text-gray-100">
                             {n.title}
                           </p>
                           <span
@@ -357,9 +466,11 @@ export function TopBar({
                             {n.read ? "Read" : "New"}
                           </span>
                         </div>
-                        <p className="text-gray-600 mt-1">{n.msg}</p>
+                        <p className="text-gray-600 dark:text-gray-300 mt-1">
+                          {n.msg}
+                        </p>
                         <span className="text-[9px] text-gray-400 font-mono mt-1 block">
-                          {formatNotificationTime(n.ts)}
+                          {n._timeLabel}
                         </span>
                       </div>
                     ))
@@ -375,7 +486,7 @@ export function TopBar({
             }
             aria-label="Manage encrypted offline access"
             title="Manage encrypted offline access"
-            className="w-8 h-8 rounded-lg border border-[#DDE3DA] bg-white flex items-center justify-center text-[#0B3B45]"
+            className="w-8 h-8 rounded-lg border border-[#DDE3DA] dark:border-[#24363D] bg-white dark:bg-[#132025] flex items-center justify-center text-[#0B3B45] dark:text-gray-100"
           >
             <KeyRound size={15} />
           </button>
@@ -385,7 +496,7 @@ export function TopBar({
               onClick={() => openOfflineDialog("logout")}
               aria-label="Sign out and protect offline data"
               title="Sign out and keep encrypted offline access"
-              className="w-8 h-8 rounded-lg border border-[#DDE3DA] bg-white flex items-center justify-center text-[#C4472F]"
+              className="w-8 h-8 rounded-lg border border-[#DDE3DA] dark:border-[#24363D] bg-white dark:bg-[#132025] flex items-center justify-center text-[#C4472F]"
             >
               <LogOut size={15} />
             </button>
@@ -395,7 +506,7 @@ export function TopBar({
               onClick={onLogout}
               aria-label="Sign out"
               title="Sign out"
-              className="w-8 h-8 rounded-lg border border-[#DDE3DA] bg-white flex items-center justify-center text-[#C4472F]"
+              className="w-8 h-8 rounded-lg border border-[#DDE3DA] dark:border-[#24363D] bg-white dark:bg-[#132025] flex items-center justify-center text-[#C4472F]"
             >
               <LogOut size={15} />
             </button>
@@ -406,19 +517,19 @@ export function TopBar({
         <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/50 p-4">
           <form
             onSubmit={handleOfflineSubmit}
-            className="auth-screen w-full max-w-md space-y-4 rounded-2xl bg-[#F2F4EF] p-6 shadow-2xl"
+            className="auth-screen w-full max-w-md space-y-4 rounded-2xl bg-[#F2F4EF] dark:bg-[#132025] p-6 shadow-2xl"
           >
-            <h2 className="text-lg font-bold text-[#0B3B45]">
+            <h2 className="text-lg font-bold text-[#0B3B45] dark:text-gray-100">
               {offlineDialog !== "logout"
                 ? "Set up encrypted offline access"
                 : "Secure offline access and sign out"}
             </h2>
-            <p className="text-sm text-[#5B6B68]">
+            <p className="text-sm text-[#5B6B68] dark:text-[#9BB0AE]">
               {offlineDialog !== "logout"
                 ? "Choose a 6-character PIN using letters and/or numbers. Avoid obvious repeated or sequential characters. It encrypts this company’s offline snapshot; it is not your account password."
                 : "Enter your device PIN to encrypt your latest company data before signing out. You can unlock it later while offline."}
             </p>
-            <label className="block text-xs font-semibold uppercase text-[#5B6B68]">
+            <label className="block text-xs font-semibold uppercase text-[#5B6B68] dark:text-[#9BB0AE]">
               Device PIN
               <input
                 type="password"
@@ -448,7 +559,7 @@ export function TopBar({
               />
             </label>
             {offlineDialog !== "logout" && (
-              <label className="block text-xs font-semibold uppercase text-[#5B6B68]">
+              <label className="block text-xs font-semibold uppercase text-[#5B6B68] dark:text-[#9BB0AE]">
                 Confirm device PIN
                 <input
                   type="password"
@@ -479,7 +590,7 @@ export function TopBar({
               <button
                 type="button"
                 onClick={() => setOfflineDialog("")}
-                className="btn-secondary flex-1 py-2"
+                className="flex-1 rounded-lg border border-[#DDE3DA] dark:border-[#24363D] bg-white dark:bg-[#0B1417] px-4 py-2 text-sm font-semibold text-[#0B3B45] dark:text-gray-200 hover:bg-[#F7F8F5]"
                 disabled={offlineBusy}
               >
                 Cancel
@@ -524,3 +635,4 @@ export function TopBar({
     </>
   );
 }
+

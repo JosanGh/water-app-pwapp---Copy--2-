@@ -152,7 +152,7 @@ export function DailyWeeklySection({
             {/* 1. Rolls Produced / Used */}
             <MetricCard
               icon={Layers}
-              title="1. Production Rolls Used"
+              title="Production Rolls Used"
               value={`${fmt(todayMetric.rollsProduced, 0)} rolls`}
               subtitle={`${fmt(todayMetric.materialKg)} kg processed`}
               color="text-teal-700 dark:text-teal-300"
@@ -162,7 +162,7 @@ export function DailyWeeklySection({
             {/* 2. kg of Material */}
             <MetricCard
               icon={Weight}
-              title="2. Kg of Material"
+              title="Kg of Material"
               value={`${fmt(todayMetric.materialKg, 2)} kg`}
               subtitle={`Average ${todayMetric.rollsProduced ? (todayMetric.materialKg / todayMetric.rollsProduced).toFixed(1) : 0} kg/roll`}
               color="text-cyan-700 dark:text-cyan-300"
@@ -172,7 +172,7 @@ export function DailyWeeklySection({
             {/* 3. Packing Bags Used */}
             <MetricCard
               icon={Package}
-              title="3. Packing Bags Used"
+              title="Packing Bags Used"
               value={`${fmt(todayMetric.packingBagsUsed, 0)} pcs`}
               subtitle="Outer carrier packing bags"
               color="text-amber-700 dark:text-amber-300"
@@ -182,7 +182,7 @@ export function DailyWeeklySection({
             {/* 4. Number of Bags Produced */}
             <MetricCard
               icon={Droplet}
-              title="4. Bags Produced"
+              title="Bags Produced"
               value={`${fmt(todayMetric.bagsProduced, 0)} bags`}
               subtitle="Sellable completed units"
               color="text-emerald-700 dark:text-emerald-300"
@@ -192,7 +192,7 @@ export function DailyWeeklySection({
             {/* 5. Leakages */}
             <MetricCard
               icon={AlertTriangle}
-              title="5. Leakages"
+              title="Leakages"
               value={`${fmt(todayMetric.leakages, 0)} bags`}
               subtitle="Burst & defective sachets"
               color="text-rose-700 dark:text-rose-300"
@@ -202,7 +202,7 @@ export function DailyWeeklySection({
             {/* 6. Other Bags / Free Giveaways */}
             <MetricCard
               icon={Gift}
-              title="6. Free Giveaways / Promo"
+              title="Free Giveaways / Promo"
               value={`${fmt(todayMetric.freeGiveaways, 0)} bags`}
               subtitle="Driver & dealer incentive"
               color="text-purple-700 dark:text-purple-300"
@@ -212,7 +212,7 @@ export function DailyWeeklySection({
             {/* 7. Total Sold Bags */}
             <MetricCard
               icon={ShoppingCart}
-              title="7. Total Sold Bags"
+              title="Total Sold Bags"
               value={`${fmt(todayMetric.totalSoldBags, 0)} bags`}
               subtitle="Delivered to customers"
               color="text-blue-700 dark:text-blue-300"
@@ -222,7 +222,7 @@ export function DailyWeeklySection({
             {/* 8. Cash Sales */}
             <MetricCard
               icon={Banknote}
-              title="8. Cash Sales"
+              title="Cash Sales"
               value={fmtGHS(todayMetric.cashSales)}
               subtitle="Direct cash collected"
               color="text-green-700 dark:text-green-300"
@@ -232,7 +232,7 @@ export function DailyWeeklySection({
             {/* 9. Deposit to Bank */}
             <MetricCard
               icon={Building}
-              title="9. Deposit to Bank"
+              title="Deposit to Bank"
               value={fmtGHS(todayMetric.bankDeposits)}
               subtitle="Paid into bank account"
               color="text-sky-700 dark:text-sky-300"
@@ -242,7 +242,7 @@ export function DailyWeeklySection({
             {/* 10. Payment via Mobile Money */}
             <MetricCard
               icon={Smartphone}
-              title="10. Mobile Money (MoMo)"
+              title="Mobile Money (MoMo)"
               value={fmtGHS(todayMetric.momoPayments)}
               subtitle="MTN / Telecel / AT merchant"
               color="text-indigo-700 dark:text-indigo-300"
@@ -252,7 +252,7 @@ export function DailyWeeklySection({
             {/* 11. Expenditure Incurred */}
             <MetricCard
               icon={Receipt}
-              title="11. Expenditure Incurred"
+              title="Expenditure Incurred"
               value={fmtGHS(todayMetric.expenditure)}
               subtitle="Daily factory & admin outlay"
               color="text-red-700 dark:text-red-300"

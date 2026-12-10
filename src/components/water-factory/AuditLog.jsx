@@ -1,19 +1,97 @@
-import React, { useMemo, useState } from "react";
-import { Printer, RotateCcw } from "lucide-react";
+import { memo, useMemo, useState } from "react";
+import {
+  Printer,
+  RotateCcw,
+  Search,
+  ArrowUpDown,
+  Download,
+} from "lucide-react";
+
+const TIMESTAMP_FORMATTER = new Intl.DateTimeFormat(undefined, {
+  dateStyle: "medium",
+  timeStyle: "short",
+});
+
+const AuditRow = memo(function AuditRow({ log }) {
+  return (
+    <tr className="border-t border-[#EDEFEA] dark:border-[#24363D] hover:bg-[#F7F8F5]/60 dark:hover:bg-[#192A30]/50">
+      <td className="p-2.5 font-mono text-gray-500 dark:text-gray-400 whitespace-nowrap">
+        {log.tsLabel}
+      </td>
+      <td className="p-2.5 font-semibold text-[#0B3B45] dark:text-gray-100">
+        {log.user || "System"}
+      </td>
+      <td className="p-2.5 uppercase text-[10px] font-mono text-[#5B6B68] dark:text-[#9BB0AE]">
+        {log.role || "—"}
+      </td>
+      <td className="p-2.5 font-bold text-blue-900 dark:text-sky-300">
+        {log.action || "—"}
+      </td>
+      <td className="p-2.5 text-gray-600 dark:text-gray-300">
+        {log.detail || "—"}
+      </td>
+    </tr>
+  );
+});
 
 export function AuditLog({ data = {}, mutate, showToast }) {
   const [confirmReset, setConfirmReset] = useState(false);
+  const [query, setQuery] = useState("");
+  const [roleFilter, setRoleFilter] = useState("all");
+  const [sortDesc, setSortDesc] = useState(true);
+  const [page, setPage] = useState(1);
+  const [pageSize, setPageSize] = useState(50);
 
-  const logs = useMemo(() => {
-    const rawLogs = data?.auditLog || [];
-    return [...rawLogs].sort((a, b) => {
-      const timeA = new Date(a?.ts || 0).getTime();
-      const timeB = new Date(b?.ts || 0).getTime();
-      return (Number.isFinite(timeB) ? timeB : 0) - (Number.isFinite(timeA) ? timeA : 0);
+  const normalizedLogs = useMemo(() => {
+    const rawLogs = Array.isArray(data?.auditLog) ? data.auditLog : [];
+    return rawLogs.map((log, index) => {
+      const parsedMs = log?.ts ? Date.parse(log.ts) : NaN;
+      const validMs = Number.isFinite(parsedMs) ? parsedMs : 0;
+      const tsLabel = Number.isFinite(parsedMs)
+        ? TIMESTAMP_FORMATTER.format(parsedMs)
+        : log?.ts || "—";
+      const searchBlob = `${log?.user || ""} ${log?.role || ""} ${log?.action || ""} ${log?.detail || ""}`.toLowerCase();
+      return {
+        ...log,
+        _key: log?.id || `${validMs}-${index}`,
+        _ms: validMs,
+        tsLabel,
+        _search: searchBlob,
+      };
     });
   }, [data?.auditLog]);
 
+  const filteredLogs = useMemo(() => {
+    const q = query.trim().toLowerCase();
+    const list = normalizedLogs.filter((log) => {
+      if (roleFilter !== "all" && String(log.role || "").toLowerCase() !== roleFilter) {
+        return false;
+      }
+      if (q && !log._search.includes(q)) return false;
+      return true;
+    });
+    list.sort((a, b) => (sortDesc ? b._ms - a._ms : a._ms - b._ms));
+    return list;
+  }, [normalizedLogs, query, roleFilter, sortDesc]);
+
+  const totalPages =
+    pageSize === "all"
+      ? 1
+      : Math.max(1, Math.ceil(filteredLogs.length / Number(pageSize)));
+  const safePage = Math.min(page, totalPages);
+
+  const visibleLogs = useMemo(() => {
+    if (pageSize === "all") return filteredLogs;
+    const size = Number(pageSize);
+    const start = (safePage - 1) * size;
+    return filteredLogs.slice(start, start + size);
+  }, [filteredLogs, pageSize, safePage]);
+
   const handleResetAuditLog = () => {
+    if (normalizedLogs.length === 0) {
+      setConfirmReset(false);
+      return;
+    }
     mutate(
       (prev) => ({
         ...prev,
@@ -23,21 +101,42 @@ export function AuditLog({ data = {}, mutate, showToast }) {
       "Cleared all system audit log entries",
     );
     setConfirmReset(false);
+    setPage(1);
     showToast("Audit log cleared successfully!");
   };
 
-  const handlePrintAuditLog = () => {
-    window.print();
+  const handleExportCsv = () => {
+    if (!filteredLogs.length) {
+      showToast("No matching audit logs to export.", "warn");
+      return;
+    }
+    const esc = (val) => `"${String(val ?? "").replace(/"/g, '""')}"`;
+    const rows = [
+      ["Timestamp", "User", "Role", "Action", "Details"].map(esc).join(","),
+      ...filteredLogs.map((log) =>
+        [log.ts || log.tsLabel, log.user || "System", log.role || "", log.action || "", log.detail || ""]
+          .map(esc)
+          .join(","),
+      ),
+    ].join("\n");
+    const blob = new Blob([rows], { type: "text/csv;charset=utf-8;" });
+    const url = URL.createObjectURL(blob);
+    const link = document.createElement("a");
+    link.href = url;
+    link.download = `audit-log-${new Date().toISOString().slice(0, 10)}.csv`;
+    link.click();
+    URL.revokeObjectURL(url);
+    showToast("Audit log CSV downloaded.");
   };
 
   return (
     <div className="space-y-4">
       <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
         <div>
-          <p className="font-display font-800 text-2xl text-[#0B3B45]">
+          <p className="font-display font-extrabold text-2xl text-[#0B3B45] dark:text-gray-100">
             System Audit Trail
           </p>
-          <p className="text-sm text-[#5B6B68]">
+          <p className="text-sm text-[#5B6B68] dark:text-[#9BB0AE]">
             Track all operational actions, data updates, and security events.
           </p>
         </div>
@@ -45,14 +144,22 @@ export function AuditLog({ data = {}, mutate, showToast }) {
         <div className="flex flex-wrap gap-2 no-print">
           <button
             type="button"
-            onClick={handlePrintAuditLog}
+            onClick={handleExportCsv}
+            disabled={filteredLogs.length === 0}
+            className="btn-primary py-1.5 px-3 text-xs bg-[#2A6E4A]"
+          >
+            <Download size={14} /> Export CSV
+          </button>
+          <button
+            type="button"
+            onClick={() => window.print()}
             className="btn-primary py-1.5 px-3 text-xs bg-[#1C8C9E]"
           >
             <Printer size={14} /> Print Audit Log
           </button>
           {confirmReset ? (
-            <div className="flex items-center gap-1.5 bg-red-50 border border-red-200 px-2.5 py-1 rounded-xl">
-              <span className="text-[11px] font-semibold text-red-800">
+            <div className="flex items-center gap-1.5 bg-red-50 dark:bg-red-950/40 border border-red-200 dark:border-red-800 px-2.5 py-1 rounded-xl">
+              <span className="text-[11px] font-semibold text-red-800 dark:text-red-200">
                 Clear all logs?
               </span>
               <button
@@ -65,7 +172,7 @@ export function AuditLog({ data = {}, mutate, showToast }) {
               <button
                 type="button"
                 onClick={() => setConfirmReset(false)}
-                className="px-2 py-1 rounded-lg border border-gray-300 text-[11px] font-semibold text-gray-700"
+                className="px-2 py-1 rounded-lg border border-gray-300 dark:border-gray-600 text-[11px] font-semibold text-gray-700 dark:text-gray-200"
               >
                 Cancel
               </button>
@@ -73,6 +180,7 @@ export function AuditLog({ data = {}, mutate, showToast }) {
           ) : (
             <button
               type="button"
+              disabled={normalizedLogs.length === 0}
               onClick={() => setConfirmReset(true)}
               className="btn-primary py-1.5 px-3 text-xs bg-[#C4472F] hover:bg-red-800"
             >
@@ -82,52 +190,116 @@ export function AuditLog({ data = {}, mutate, showToast }) {
         </div>
       </div>
 
+      {/* Filter & Sort Controls */}
+      <div className="bg-white dark:bg-[#132025] p-3.5 rounded-2xl border border-[#DDE3DA] dark:border-[#24363D] flex flex-wrap items-center gap-2 no-print">
+        <div className="relative flex-1 min-w-[200px]">
+          <Search
+            size={14}
+            className="absolute left-3 top-1/2 -translate-y-1/2 text-gray-400"
+          />
+          <input
+            type="search"
+            value={query}
+            onChange={(e) => {
+              setQuery(e.target.value);
+              setPage(1);
+            }}
+            placeholder="Search user, action, or details..."
+            className="inp pl-8"
+          />
+        </div>
+        <select
+          value={roleFilter}
+          onChange={(e) => {
+            setRoleFilter(e.target.value);
+            setPage(1);
+          }}
+          className="inp w-auto"
+        >
+          <option value="all">All Roles</option>
+          <option value="owner">Owner</option>
+          <option value="manager">Manager</option>
+          <option value="cashier">Cashier</option>
+          <option value="driver">Driver</option>
+        </select>
+        <button
+          type="button"
+          onClick={() => setSortDesc((prev) => !prev)}
+          className="inline-flex items-center gap-1.5 px-3 py-2 rounded-lg border border-[#DDE3DA] dark:border-[#24363D] text-xs font-semibold text-[#0B3B45] dark:text-gray-100 hover:bg-[#F7F8F5] dark:hover:bg-[#192A30]"
+        >
+          <ArrowUpDown size={14} />
+          {sortDesc ? "Newest First" : "Oldest First"}
+        </button>
+        <select
+          value={pageSize}
+          onChange={(e) => {
+            setPageSize(e.target.value === "all" ? "all" : Number(e.target.value));
+            setPage(1);
+          }}
+          className="inp w-auto"
+          aria-label="Rows per page"
+        >
+          <option value={50}>50 / page</option>
+          <option value={100}>100 / page</option>
+          <option value="all">Show All</option>
+        </select>
+      </div>
+
       <div
         id="printable-area"
-        className="bg-white p-5 rounded-2xl border border-[#DDE3DA] overflow-x-auto"
+        className="bg-white dark:bg-[#132025] p-5 rounded-2xl border border-[#DDE3DA] dark:border-[#24363D] overflow-x-auto"
       >
         <table className="w-full text-xs">
           <thead>
-            <tr className="bg-[#F7F8F5] text-left">
-              <th className="p-2">Timestamp</th>
-              <th className="p-2">User</th>
-              <th className="p-2">Role</th>
-              <th className="p-2">Action</th>
-              <th className="p-2">Details</th>
+            <tr className="bg-[#F7F8F5] dark:bg-[#0B1417] text-left text-[#0B3B45] dark:text-gray-200">
+              <th className="p-2.5">Timestamp</th>
+              <th className="p-2.5">User</th>
+              <th className="p-2.5">Role</th>
+              <th className="p-2.5">Action</th>
+              <th className="p-2.5">Details</th>
             </tr>
           </thead>
           <tbody>
-            {logs.length === 0 ? (
+            {visibleLogs.length === 0 ? (
               <tr>
-                <td colSpan="5" className="p-4 text-center text-gray-400">
-                  No audit logs recorded yet.
+                <td colSpan="5" className="p-6 text-center text-gray-400">
+                  {normalizedLogs.length === 0
+                    ? "No audit logs recorded yet."
+                    : "No audit logs match the current filter."}
                 </td>
               </tr>
             ) : (
-              logs.map((log, idx) => {
-                const parsedMs = log?.ts ? new Date(log.ts).getTime() : NaN;
-                const tsLabel = Number.isFinite(parsedMs)
-                  ? new Date(parsedMs).toLocaleString()
-                  : log?.ts || "—";
-                return (
-                  <tr key={log.id || idx} className="border-t">
-                    <td className="p-2 font-mono text-gray-500">{tsLabel}</td>
-                    <td className="p-2 font-semibold text-[#0B3B45]">
-                      {log.user}
-                    </td>
-                    <td className="p-2 uppercase text-[10px] font-mono">
-                      {log.role}
-                    </td>
-                    <td className="p-2 font-bold text-blue-900">
-                      {log.action}
-                    </td>
-                    <td className="p-2 text-gray-600">{log.detail}</td>
-                  </tr>
-                );
-              })
+              visibleLogs.map((log) => <AuditRow key={log._key} log={log} />)
             )}
           </tbody>
         </table>
+
+        {totalPages > 1 && (
+          <div className="flex items-center justify-between pt-3 mt-3 border-t border-[#EDEFEA] dark:border-[#24363D] text-xs no-print">
+            <span className="text-[#5B6B68] dark:text-[#9BB0AE]">
+              Showing {visibleLogs.length} of {filteredLogs.length} entries (Page{" "}
+              {safePage} of {totalPages})
+            </span>
+            <div className="flex gap-1.5">
+              <button
+                type="button"
+                disabled={safePage <= 1}
+                onClick={() => setPage((p) => Math.max(1, p - 1))}
+                className="px-2.5 py-1 rounded border border-[#DDE3DA] dark:border-[#24363D] disabled:opacity-40"
+              >
+                Prev
+              </button>
+              <button
+                type="button"
+                disabled={safePage >= totalPages}
+                onClick={() => setPage((p) => Math.min(totalPages, p + 1))}
+                className="px-2.5 py-1 rounded border border-[#DDE3DA] dark:border-[#24363D] disabled:opacity-40"
+              >
+                Next
+              </button>
+            </div>
+          </div>
+        )}
       </div>
     </div>
   );

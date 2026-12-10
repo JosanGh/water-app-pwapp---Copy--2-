@@ -1,5 +1,5 @@
 import React, { useState, useEffect, useMemo } from "react";
-import { Plus, Pencil, Trash2, Check, X } from "lucide-react";
+import { Plus, ArrowUp, ArrowDown, Pencil, Trash2, Check, X, Lock, Unlock, } from "lucide-react";
 import {
   uid,
   todayISO,
@@ -137,6 +137,124 @@ export function WarehouseModule({
 }
 
 /* ---------------------------------------------------------------------- */
+/*  SHARED SORTING HELPERS                                                */
+/* ---------------------------------------------------------------------- */
+function toTimestamp(value) {
+  if (!value) return 0;
+  const ms = new Date(value).getTime();
+  return Number.isFinite(ms) ? ms : 0;
+}
+
+function sortLedgerRows(rows = [], order = "desc") {
+  const today = todayISO();
+  const dir = order === "asc" ? 1 : -1;
+  return [...rows].sort((a, b) => {
+    if (order === "desc") {
+      const aIsToday = a?.date === today;
+      const bIsToday = b?.date === today;
+      if (aIsToday !== bIsToday) return aIsToday ? -1 : 1;
+    }
+
+    const dateDiff = toTimestamp(a?.date) - toTimestamp(b?.date);
+    if (dateDiff !== 0) return dateDiff * dir;
+
+    const updatedDiff =
+      toTimestamp(a?.recordUpdatedAt || a?.createdAt) -
+      toTimestamp(b?.recordUpdatedAt || b?.createdAt);
+    if (updatedDiff !== 0) return updatedDiff * dir;
+
+    return String(a?.id || "").localeCompare(String(b?.id || "")) * dir;
+  });
+}
+
+function SortOrderButton({ sortOrder, onToggle }) {
+  return (
+    <button
+      type="button"
+      onClick={onToggle}
+      className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg border border-[#DDE3DA] bg-[#F7F8F5] text-xs font-semibold text-[#0B3B45] hover:bg-[#EDEFEA] transition-colors"
+    >
+      {sortOrder === "desc" ? (
+        <>
+          <ArrowDown size={13} /> Newest First (Desc)
+        </>
+      ) : (
+        <>
+          <ArrowUp size={13} /> Oldest First (Asc)
+        </>
+      )}
+    </button>
+  );
+}
+
+function AcceptanceControlBar({
+  acceptanceEnabled,
+  isOwner,
+  onToggle,
+}) {
+  return (
+    <div
+      className={`p-3.5 rounded-xl border flex flex-wrap items-center justify-between gap-3 ${
+        acceptanceEnabled
+          ? "bg-emerald-50/70 border-emerald-200"
+          : "bg-amber-50/70 border-amber-200"
+      }`}
+    >
+      <div className="flex items-center gap-2.5 text-xs">
+        {acceptanceEnabled ? (
+          <Unlock size={16} className="text-emerald-700 shrink-0" />
+        ) : (
+          <Lock size={16} className="text-amber-700 shrink-0" />
+        )}
+        <div>
+          <p className="font-bold text-[#0B3B45]">
+            Stock Acceptance:{" "}
+            <span
+              className={
+                acceptanceEnabled ? "text-emerald-700" : "text-amber-800"
+              }
+            >
+              {acceptanceEnabled ? "Enabled" : "Disabled"}
+            </span>
+          </p>
+          <p className="text-[#5B6B68]">
+            {acceptanceEnabled
+              ? isOwner
+                ? "Warning: Accepting as Owner bypasses independent Manager custody verification."
+                : "Enter physical count received (cannot exceed issued quantity)."
+              : isOwner
+                ? "Acceptance buttons are disabled. Click Enable Acceptance to allow stock confirmation."
+                : "Acceptance is currently disabled. Ask the Business Owner to enable it."}
+          </p>
+        </div>
+      </div>
+
+      {isOwner && (
+        <button
+          type="button"
+          onClick={onToggle}
+          className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-bold transition-colors ${
+            acceptanceEnabled
+              ? "bg-white border border-amber-300 text-amber-800 hover:bg-amber-100"
+              : "bg-[#0B3B45] text-white hover:bg-[#134e5b]"
+          }`}
+        >
+          {acceptanceEnabled ? (
+            <>
+              <Lock size={13} /> Disable Acceptance
+            </>
+          ) : (
+            <>
+              <Unlock size={13} /> Enable Acceptance
+            </>
+          )}
+        </button>
+      )}
+    </div>
+  );
+}
+
+/* ---------------------------------------------------------------------- */
 /*  ROLL SUB-COMPONENTS                                                   */
 /* ---------------------------------------------------------------------- */
 function OwnerRollIntakeTab({ data = {}, mutate, isOwner, showToast }) {
@@ -146,6 +264,19 @@ function OwnerRollIntakeTab({ data = {}, mutate, isOwner, showToast }) {
   const [supplier, setSupplier] = useState("");
   const [qty, setQty] = useState("");
   const [isSubmitting, setIsSubmitting] = useState(false);
+
+  const [sortOrder, setSortOrder] = useState("desc");
+  const today = todayISO();
+
+  const rollTypeById = useMemo(
+    () => new Map((data?.rollTypes || []).map((t) => [t.id, t])),
+    [data?.rollTypes],
+  );
+
+  const sortedIntake = useMemo(
+    () => sortLedgerRows(data?.intake || [], sortOrder),
+    [data?.intake, sortOrder],
+  );
 
   const [editingId, setEditingId] = useState(null);
   const [editDraft, setEditDraft] = useState({
@@ -189,14 +320,14 @@ function OwnerRollIntakeTab({ data = {}, mutate, isOwner, showToast }) {
           typeId = uid();
         }
       } else {
-        const existing = (data?.rollTypes || []).find(
-          (t) => t.id === selectedTypeId,
-        );
+        const existing = rollTypeById.get(selectedTypeId);
         if (existing) {
           typeName = existing.name;
           weightPerRoll = Number(existing.standardWeightKg) || 0;
         }
       }
+
+      const cleanSupplier = supplier.trim();
 
       mutate(
         (prev) => {
@@ -219,7 +350,7 @@ function OwnerRollIntakeTab({ data = {}, mutate, isOwner, showToast }) {
             (i) =>
               i.rollTypeId === typeId &&
               i.date === todayISO() &&
-              i.supplier === supplier,
+              (i.supplier || "").trim() === cleanSupplier,
           );
 
           let nextIntake;
@@ -239,7 +370,7 @@ function OwnerRollIntakeTab({ data = {}, mutate, isOwner, showToast }) {
                 id: uid(),
                 date: todayISO(),
                 rollTypeId: typeId,
-                supplier,
+                supplier: cleanSupplier,
                 qty: parsedQty,
                 weightKg: parsedQty * weightPerRoll,
               },
@@ -283,9 +414,7 @@ function OwnerRollIntakeTab({ data = {}, mutate, isOwner, showToast }) {
     if (!Number.isFinite(parsedQty) || parsedQty <= 0) {
       return showToast("Quantity must be positive!", "warn");
     }
-    const rType = (data?.rollTypes || []).find(
-      (t) => t.id === editDraft.rollTypeId,
-    );
+    const rType = rollTypeById.get(editDraft.rollTypeId);
     const unitWeight = rType
       ? Number(rType.standardWeightKg) || 0
       : Number(row.qty) > 0
@@ -318,7 +447,7 @@ function OwnerRollIntakeTab({ data = {}, mutate, isOwner, showToast }) {
   };
 
   const deleteIntake = (row) => {
-    const rType = (data?.rollTypes || []).find((t) => t.id === row.rollTypeId);
+    const rType = rollTypeById.get(row.rollTypeId);
     const label = rType ? rType.name : "Film";
     if (
       !window.confirm(
@@ -345,7 +474,7 @@ function OwnerRollIntakeTab({ data = {}, mutate, isOwner, showToast }) {
     <div className="grid lg:grid-cols-2 gap-4">
       <form
         onSubmit={handleCreateTypeAndIntake}
-        className="bg-white p-5 rounded-2xl border border-[#DDE3DA] space-y-3"
+        className="bg-white p-5 rounded-2xl border border-[#DDE3DA] space-y-3 h-fit"
       >
         <p className="font-bold text-[#0B3B45]">Owner Raw Roll Intake</p>
 
@@ -358,9 +487,7 @@ function OwnerRollIntakeTab({ data = {}, mutate, isOwner, showToast }) {
             onChange={(e) => {
               setSelectedTypeId(e.target.value);
               if (e.target.value !== "new") {
-                const existing = (data?.rollTypes || []).find(
-                  (t) => t.id === e.target.value,
-                );
+                const existing = rollTypeById.get(e.target.value);
                 if (existing) setKgPerRoll(String(existing.standardWeightKg));
               }
             }}
@@ -443,9 +570,17 @@ function OwnerRollIntakeTab({ data = {}, mutate, isOwner, showToast }) {
       </form>
 
       <div className="bg-white p-5 rounded-2xl border border-[#DDE3DA] overflow-x-auto">
-        <p className="font-bold text-[#0B3B45] mb-3">
-          Owner Stock Ledger (Includes Suppliers)
-        </p>
+        <div className="flex flex-wrap items-center justify-between gap-2 mb-3">
+          <p className="font-bold text-[#0B3B45]">
+            Owner Stock Ledger (Includes Suppliers)
+          </p>
+          <SortOrderButton
+            sortOrder={sortOrder}
+            onToggle={() =>
+              setSortOrder((prev) => (prev === "desc" ? "asc" : "desc"))
+            }
+          />
+        </div>
         <table className="w-full text-xs">
           <thead>
             <tr className="bg-[#F7F8F5] text-left">
@@ -458,137 +593,162 @@ function OwnerRollIntakeTab({ data = {}, mutate, isOwner, showToast }) {
             </tr>
           </thead>
           <tbody>
-            {(data?.intake || []).map((r) => {
-              const isEditing = editingId === r.id;
-              const rollType = (data?.rollTypes || []).find(
-                (t) => t.id === (isEditing ? editDraft.rollTypeId : r.rollTypeId),
-              );
-              const previewWeight = isEditing
-                ? (Number(editDraft.qty) || 0) *
-                  (rollType ? Number(rollType.standardWeightKg) || 0 : 0)
-                : r.weightKg;
+            {sortedIntake.length === 0 ? (
+              <tr className="border-t">
+                <td
+                  colSpan={isOwner ? 6 : 5}
+                  className="p-4 text-center text-gray-500"
+                >
+                  No roll intake entries recorded yet.
+                </td>
+              </tr>
+            ) : (
+              sortedIntake.map((r) => {
+                const isEditing = editingId === r.id;
+                const rollType = rollTypeById.get(
+                  isEditing ? editDraft.rollTypeId : r.rollTypeId,
+                );
+                const fallbackUnitWeight =
+                  Number(r.qty) > 0 ? Number(r.weightKg || 0) / Number(r.qty) : 0;
+                const previewWeight = isEditing
+                  ? (Number(editDraft.qty) || 0) *
+                    (rollType
+                      ? Number(rollType.standardWeightKg) || 0
+                      : fallbackUnitWeight)
+                  : r.weightKg;
 
-              return (
-                <tr key={r.id} className="border-t">
-                  <td className="p-2 font-mono">
-                    {isEditing ? (
-                      <input
-                        type="date"
-                        value={editDraft.date}
-                        onChange={(e) =>
-                          setEditDraft((d) => ({ ...d, date: e.target.value }))
-                        }
-                        className="inp py-1 text-xs w-32"
-                      />
-                    ) : (
-                      r.date
-                    )}
-                  </td>
-                  <td className="p-2 font-semibold">
-                    {isEditing ? (
-                      <select
-                        value={editDraft.rollTypeId}
-                        onChange={(e) =>
-                          setEditDraft((d) => ({
-                            ...d,
-                            rollTypeId: e.target.value,
-                          }))
-                        }
-                        className="inp py-1 text-xs min-w-32"
-                      >
-                        {(data?.rollTypes || []).map((t) => (
-                          <option key={t.id} value={t.id}>
-                            {t.name} ({t.standardWeightKg} kg)
-                          </option>
-                        ))}
-                      </select>
-                    ) : rollType ? (
-                      `${rollType.name} (${rollType.standardWeightKg} kg/roll)`
-                    ) : (
-                      "Film"
-                    )}
-                  </td>
-                  <td className="p-2 text-blue-800 font-semibold">
-                    {isEditing ? (
-                      <input
-                        value={editDraft.supplier}
-                        onChange={(e) =>
-                          setEditDraft((d) => ({
-                            ...d,
-                            supplier: e.target.value,
-                          }))
-                        }
-                        placeholder="Supplier"
-                        className="inp py-1 text-xs w-28"
-                      />
-                    ) : (
-                      r.supplier || "N/A"
-                    )}
-                  </td>
-                  <td className="p-2 text-right font-mono font-bold">
-                    {isEditing ? (
-                      <input
-                        type="number"
-                        min="1"
-                        value={editDraft.qty}
-                        onChange={(e) =>
-                          setEditDraft((d) => ({ ...d, qty: e.target.value }))
-                        }
-                        className="inp py-1 text-xs w-20 text-right"
-                      />
-                    ) : (
-                      `${r.qty} rolls`
-                    )}
-                  </td>
-                  <td className="p-2 text-right font-mono">
-                    {previewWeight} kg
-                  </td>
-                  {isOwner && (
-                    <td className="p-2 text-right whitespace-nowrap">
+                return (
+                  <tr
+                    key={r.id}
+                    className={`border-t ${r.date === today ? "bg-teal-50/40" : ""}`}
+                  >
+                    <td className="p-2 font-mono whitespace-nowrap">
                       {isEditing ? (
-                        <div className="inline-flex gap-1">
-                          <button
-                            type="button"
-                            onClick={() => saveEditIntake(r)}
-                            title="Save changes"
-                            className="p-1.5 rounded bg-emerald-100 text-emerald-800 hover:bg-emerald-200"
-                          >
-                            <Check size={13} />
-                          </button>
-                          <button
-                            type="button"
-                            onClick={() => setEditingId(null)}
-                            title="Cancel edit"
-                            className="p-1.5 rounded bg-gray-100 text-gray-600 hover:bg-gray-200"
-                          >
-                            <X size={13} />
-                          </button>
-                        </div>
+                        <input
+                          type="date"
+                          value={editDraft.date}
+                          onChange={(e) =>
+                            setEditDraft((d) => ({ ...d, date: e.target.value }))
+                          }
+                          className="inp py-1 text-xs w-32"
+                        />
                       ) : (
-                        <div className="inline-flex gap-1">
-                          <button
-                            type="button"
-                            onClick={() => startEditIntake(r)}
-                            title="Edit entry"
-                            className="p-1.5 rounded bg-gray-100 text-[#0B3B45] hover:bg-gray-200"
-                          >
-                            <Pencil size={13} />
-                          </button>
-                          <button
-                            type="button"
-                            onClick={() => deleteIntake(r)}
-                            title="Delete entry"
-                            className="p-1.5 rounded bg-red-50 text-[#C4472F] hover:bg-red-100"
-                          >
-                            <Trash2 size={13} />
-                          </button>
-                        </div>
+                        <>
+                          {r.date}
+                          {r.date === today && (
+                            <span className="ml-1.5 px-1.5 py-0.5 rounded bg-teal-100 text-teal-800 text-[10px] font-sans font-bold">
+                              Today
+                            </span>
+                          )}
+                        </>
                       )}
                     </td>
-                  )}
-                </tr>
-              );
-            })}
+                    <td className="p-2 font-semibold">
+                      {isEditing ? (
+                        <select
+                          value={editDraft.rollTypeId}
+                          onChange={(e) =>
+                            setEditDraft((d) => ({
+                              ...d,
+                              rollTypeId: e.target.value,
+                            }))
+                          }
+                          className="inp py-1 text-xs min-w-32"
+                        >
+                          {(data?.rollTypes || []).map((t) => (
+                            <option key={t.id} value={t.id}>
+                              {t.name} ({t.standardWeightKg} kg)
+                            </option>
+                          ))}
+                        </select>
+                      ) : rollType ? (
+                        `${rollType.name} (${rollType.standardWeightKg} kg/roll)`
+                      ) : (
+                        "Film"
+                      )}
+                    </td>
+                    <td className="p-2 text-blue-800 font-semibold">
+                      {isEditing ? (
+                        <input
+                          value={editDraft.supplier}
+                          onChange={(e) =>
+                            setEditDraft((d) => ({
+                              ...d,
+                              supplier: e.target.value,
+                            }))
+                          }
+                          placeholder="Supplier"
+                          className="inp py-1 text-xs w-28"
+                        />
+                      ) : (
+                        r.supplier || "N/A"
+                      )}
+                    </td>
+                    <td className="p-2 text-right font-mono font-bold">
+                      {isEditing ? (
+                        <input
+                          type="number"
+                          min="1"
+                          value={editDraft.qty}
+                          onChange={(e) =>
+                            setEditDraft((d) => ({ ...d, qty: e.target.value }))
+                          }
+                          className="inp py-1 text-xs w-20 text-right"
+                        />
+                      ) : (
+                        `${r.qty} rolls`
+                      )}
+                    </td>
+                    <td className="p-2 text-right font-mono">
+                      {previewWeight} kg
+                    </td>
+                    {isOwner && (
+                      <td className="p-2 text-right whitespace-nowrap">
+                        {isEditing ? (
+                          <div className="inline-flex gap-1">
+                            <button
+                              type="button"
+                              onClick={() => saveEditIntake(r)}
+                              title="Save changes"
+                              className="p-1.5 rounded bg-emerald-100 text-emerald-800 hover:bg-emerald-200"
+                            >
+                              <Check size={13} />
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => setEditingId(null)}
+                              title="Cancel edit"
+                              className="p-1.5 rounded bg-gray-100 text-gray-600 hover:bg-gray-200"
+                            >
+                              <X size={13} />
+                            </button>
+                          </div>
+                        ) : (
+                          <div className="inline-flex gap-1">
+                            <button
+                              type="button"
+                              onClick={() => startEditIntake(r)}
+                              title="Edit entry"
+                              className="p-1.5 rounded bg-gray-100 text-[#0B3B45] hover:bg-gray-200"
+                            >
+                              <Pencil size={13} />
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => deleteIntake(r)}
+                              title="Delete entry"
+                              className="p-1.5 rounded bg-red-50 text-[#C4472F] hover:bg-red-100"
+                            >
+                              <Trash2 size={13} />
+                            </button>
+                          </div>
+                        )}
+                      </td>
+                    )}
+                  </tr>
+                );
+              })
+            )}
           </tbody>
         </table>
       </div>
@@ -609,19 +769,22 @@ function IssueRollsTab({
   const [qty, setQty] = useState("");
 
   useEffect(() => {
-    if ((data?.rollTypes || []).length > 0 && !rollTypeId) {
-      setRollTypeId(data.rollTypes[0].id);
+    const types = data?.rollTypes || [];
+    if (types.length > 0 && !types.some((t) => t.id === rollTypeId)) {
+      setRollTypeId(types[0].id);
+    } else if (types.length === 0 && rollTypeId) {
+      setRollTypeId("");
     }
   }, [data?.rollTypes, rollTypeId]);
 
   const handleIssue = (e) => {
     e.preventDefault();
+    const rType = (data?.rollTypes || []).find((t) => t.id === rollTypeId);
+    if (!rType) return showToast("Create or select a roll type first!", "warn");
+
     const parsedQty = Number(qty) || 0;
     if (parsedQty <= 0)
       return showToast("Enter a positive quantity of rolls!", "warn");
-
-    const rType = (data?.rollTypes || []).find((t) => t.id === rollTypeId);
-    if (!rType) return showToast("Select a valid roll type", "warn");
 
     const weightKg = parsedQty * (Number(rType.standardWeightKg) || 0);
 
@@ -668,11 +831,17 @@ function IssueRollsTab({
               className="inp"
               required
             >
-              {(data?.rollTypes || []).map((t) => (
-                <option key={t.id} value={t.id}>
-                  {t.name} ({t.standardWeightKg} kg/roll)
+              {(data?.rollTypes || []).length === 0 ? (
+                <option value="">
+                  No roll types found — add one in Owner Roll Intake first
                 </option>
-              ))}
+              ) : (
+                (data?.rollTypes || []).map((t) => (
+                  <option key={t.id} value={t.id}>
+                    {t.name} ({t.standardWeightKg} kg/roll)
+                  </option>
+                ))
+              )}
             </select>
           </div>
           <div>
@@ -719,6 +888,28 @@ function ManagerRollAcceptanceTab({
     () => computeManagerAcceptedRolls(data),
     [data],
   );
+  const acceptanceEnabled = Boolean(data?.settings?.warehouseAcceptanceEnabled);
+
+  const toggleAcceptance = () => {
+    if (!isOwner) return;
+    const next = !acceptanceEnabled;
+    mutate(
+      (prev) => ({
+        ...prev,
+        settings: {
+          ...(prev?.settings || {}),
+          warehouseAcceptanceEnabled: next,
+        },
+      }),
+      next ? "Enabled Stock Acceptance" : "Disabled Stock Acceptance",
+      `Owner ${next ? "enabled" : "disabled"} warehouse acceptance`,
+    );
+    showToast(
+      next
+        ? "Warehouse stock acceptance enabled."
+        : "Warehouse stock acceptance disabled.",
+    );
+  };
 
   return (
     <div className="space-y-4">
@@ -741,6 +932,12 @@ function ManagerRollAcceptanceTab({
         </div>
       </div>
 
+      <AcceptanceControlBar
+        acceptanceEnabled={acceptanceEnabled}
+        isOwner={isOwner}
+        onToggle={toggleAcceptance}
+      />
+
       <RollIssuanceTable
         data={data}
         mutate={mutate}
@@ -748,6 +945,7 @@ function ManagerRollAcceptanceTab({
         isOwner={isOwner}
         showToast={showToast}
         allowAccept
+        acceptanceEnabled={acceptanceEnabled}
         title="Roll Custody Transfers & Number of Rolls Acceptance"
       />
     </div>
@@ -761,8 +959,22 @@ function RollIssuanceTable({
   isOwner,
   showToast,
   allowAccept = true,
+  acceptanceEnabled = false,
   title = "Roll Custody Transfers",
 }) {
+  const [sortOrder, setSortOrder] = useState("desc");
+  const today = todayISO();
+
+  const rollTypeById = useMemo(
+    () => new Map((data?.rollTypes || []).map((t) => [t.id, t])),
+    [data?.rollTypes],
+  );
+
+  const sortedIssuance = useMemo(
+    () => sortLedgerRows(data?.issuance || [], sortOrder),
+    [data?.issuance, sortOrder],
+  );
+
   const [editingId, setEditingId] = useState(null);
   const [editDraft, setEditDraft] = useState({
     date: "",
@@ -772,19 +984,49 @@ function RollIssuanceTable({
   });
 
   const handleAccept = (issuanceId, physicalRollsCountInput) => {
-    const parsedCount = Number(physicalRollsCountInput) || 0;
-    if (parsedCount <= 0)
-      return showToast("Enter a valid physical roll count!", "warn");
+    if (!acceptanceEnabled) {
+      return showToast(
+        "Stock acceptance is disabled. Only the Owner can enable it.",
+        "warn",
+      );
+    }
 
     const issuanceRecord = (data?.issuance || []).find(
       (i) => i.id === issuanceId,
     );
-    const rType = (data?.rollTypes || []).find(
-      (t) => t.id === issuanceRecord?.rollTypeId,
+    if (!issuanceRecord) {
+      return showToast("Issuance record not found.", "warn");
+    }
+
+    const issuedQty = Number(
+      issuanceRecord.qty ?? issuanceRecord.rollsCount ?? 0,
     );
+    const parsedCount = Number(physicalRollsCountInput) || 0;
+
+    if (parsedCount <= 0) {
+      return showToast("Enter a valid physical roll count!", "warn");
+    }
+    if (issuedQty > 0 && parsedCount > issuedQty) {
+      return showToast(
+        `Accepted count (${parsedCount} rolls) cannot exceed issued quantity (${issuedQty} rolls)!`,
+        "warn",
+      );
+    }
+
+    if (isOwner) {
+      const confirmed = window.confirm(
+        `Warning: You are signed in as the Business Owner. Accepting ${parsedCount} rolls in your own capacity bypasses independent Manager custody verification.\n\nDo you want to continue?`,
+      );
+      if (!confirmed) return;
+    }
+
+    const rType = rollTypeById.get(issuanceRecord?.rollTypeId);
     const weightKgCalculated = rType
       ? parsedCount * (Number(rType.standardWeightKg) || 0)
       : Number(issuanceRecord?.weightKg) || 0;
+    const acceptorName = isOwner
+      ? `${session?.name || "Owner"} (Owner)`
+      : session?.name || "Manager";
 
     mutate(
       (prev) => {
@@ -794,7 +1036,7 @@ function RollIssuanceTable({
                 ...item,
                 status: "ACCEPTED",
                 accepted: true,
-                confirmedBy: session?.name || "Manager",
+                confirmedBy: acceptorName,
                 physicalCount: parsedCount,
                 rollsCount: parsedCount,
                 weightKg: weightKgCalculated,
@@ -806,8 +1048,10 @@ function RollIssuanceTable({
           id: uid(),
           ts: new Date().toLocaleTimeString(),
           read: false,
-          title: "Manager Roll Count Acceptance",
-          msg: `Manager ${session?.name || "Manager"} accepted ${parsedCount} rolls (${weightKgCalculated} kg) for transfer ID #${issuanceId.slice(0, 5)}`,
+          title: isOwner
+            ? "Owner Roll Count Acceptance Override"
+            : "Manager Roll Count Acceptance",
+          msg: `${acceptorName} accepted ${parsedCount} rolls (${weightKgCalculated} kg) for transfer ID #${issuanceId.slice(0, 5)}`,
         };
 
         return {
@@ -816,11 +1060,11 @@ function RollIssuanceTable({
           notifications: [notif, ...(prev?.notifications || [])],
         };
       },
-      "Accepted Roll Stock",
-      `Confirmed ${parsedCount} rolls`,
+      isOwner ? "Accepted Roll Stock (Owner Capacity)" : "Accepted Roll Stock",
+      `Confirmed ${parsedCount} rolls (${acceptorName})`,
     );
 
-    showToast("Roll Stock Accepted & Confirmation sent to Admin!");
+    showToast("Roll Stock Accepted!");
   };
 
   const startEdit = (item) => {
@@ -840,15 +1084,19 @@ function RollIssuanceTable({
       return showToast("Quantity must be positive!", "warn");
     }
 
-    const rType = (data?.rollTypes || []).find(
-      (t) => t.id === editDraft.rollTypeId,
-    );
+    const rType = rollTypeById.get(editDraft.rollTypeId);
     const isAccepted = item.status === "ACCEPTED";
     const parsedPhysical = isAccepted
       ? Number(editDraft.physicalCount || parsedQty)
       : item.physicalCount;
     if (isAccepted && (!Number.isFinite(parsedPhysical) || parsedPhysical <= 0)) {
       return showToast("Accepted physical count must be positive!", "warn");
+    }
+    if (isAccepted && parsedPhysical > parsedQty) {
+      return showToast(
+        `Accepted physical count (${parsedPhysical}) cannot exceed issued quantity (${parsedQty})!`,
+        "warn",
+      );
     }
 
     const countForWeight = isAccepted ? parsedPhysical : parsedQty;
@@ -914,7 +1162,15 @@ function RollIssuanceTable({
 
   return (
     <div className="bg-white p-5 rounded-2xl border border-[#DDE3DA] overflow-x-auto">
-      <p className="font-bold text-[#0B3B45] mb-3">{title}</p>
+      <div className="flex flex-wrap items-center justify-between gap-2 mb-3">
+        <p className="font-bold text-[#0B3B45]">{title}</p>
+        <SortOrderButton
+          sortOrder={sortOrder}
+          onToggle={() =>
+            setSortOrder((prev) => (prev === "desc" ? "asc" : "desc"))
+          }
+        />
+      </div>
       <table className="w-full text-xs">
         <thead>
           <tr className="bg-[#F7F8F5] text-left">
@@ -928,174 +1184,198 @@ function RollIssuanceTable({
           </tr>
         </thead>
         <tbody>
-          {(data?.issuance || []).map((item) => {
-            const isEditing = editingId === item.id;
-            const rType = (data?.rollTypes || []).find(
-              (t) =>
-                t.id ===
-                (isEditing
+          {sortedIssuance.length === 0 ? (
+            <tr className="border-t">
+              <td
+                colSpan={isOwner ? 7 : 6}
+                className="p-4 text-center text-gray-500"
+              >
+                No roll issuance records yet.
+              </td>
+            </tr>
+          ) : (
+            sortedIssuance.map((item) => {
+              const isEditing = editingId === item.id;
+              const issuedQty = Number(item.qty ?? item.rollsCount ?? 0);
+              const rType = rollTypeById.get(
+                isEditing
                   ? editDraft.rollTypeId
-                  : item.rollTypeId || item.itemId),
-            );
-            const statusLabel =
-              item.status ||
-              (item.distributionType
-                ? `ISSUED (${item.distributionType.toUpperCase()})`
-                : "RECORDED");
+                  : item.rollTypeId || item.itemId,
+              );
+              const statusLabel =
+                item.status ||
+                (item.distributionType
+                  ? `ISSUED (${item.distributionType.toUpperCase()})`
+                  : "RECORDED");
 
-            return (
-              <tr key={item.id} className="border-t">
-                <td className="p-2 font-mono">
-                  {isEditing ? (
-                    <input
-                      type="date"
-                      value={editDraft.date}
-                      onChange={(e) =>
-                        setEditDraft((d) => ({ ...d, date: e.target.value }))
-                      }
-                      className="inp py-1 text-xs w-32"
-                    />
-                  ) : (
-                    item.date
-                  )}
-                </td>
-                <td className="p-2 font-semibold">
-                  {isEditing && (data?.rollTypes || []).length > 0 ? (
-                    <select
-                      value={editDraft.rollTypeId}
-                      onChange={(e) =>
-                        setEditDraft((d) => ({
-                          ...d,
-                          rollTypeId: e.target.value,
-                        }))
-                      }
-                      className="inp py-1 text-xs min-w-28"
-                    >
-                      {(data?.rollTypes || []).map((t) => (
-                        <option key={t.id} value={t.id}>
-                          {t.name} ({t.standardWeightKg} kg)
-                        </option>
-                      ))}
-                    </select>
-                  ) : rType ? (
-                    `${rType.name} (${rType.standardWeightKg} kg/roll)`
-                  ) : (
-                    item.itemName || "Roll"
-                  )}
-                </td>
-                <td className="p-2 text-right font-mono font-bold">
-                  {isEditing ? (
-                    <input
-                      type="number"
-                      min="1"
-                      value={editDraft.qty}
-                      onChange={(e) =>
-                        setEditDraft((d) => ({ ...d, qty: e.target.value }))
-                      }
-                      className="inp py-1 text-xs w-20 text-right"
-                    />
-                  ) : (
-                    `${item.qty ?? item.rollsCount} rolls`
-                  )}
-                </td>
-                <td className="p-2 text-right font-mono">
-                  {item.weightKg != null ? `${item.weightKg} kg` : "—"}
-                </td>
-                <td className="p-2">
-                  <span
-                    className={`px-2 py-0.5 rounded text-[10px] font-bold ${
-                      item.status === "ACCEPTED"
-                        ? "bg-green-100 text-green-800"
-                        : item.status === "PENDING"
-                          ? "bg-amber-100 text-amber-800"
-                          : "bg-gray-100 text-gray-700"
-                    }`}
-                  >
-                    {statusLabel}
-                  </span>
-                </td>
-                <td className="p-2">
-                  {isEditing && item.status === "ACCEPTED" ? (
-                    <input
-                      type="number"
-                      min="1"
-                      value={editDraft.physicalCount}
-                      onChange={(e) =>
-                        setEditDraft((d) => ({
-                          ...d,
-                          physicalCount: e.target.value,
-                        }))
-                      }
-                      placeholder="Physical rolls"
-                      className="inp py-1 text-xs w-24"
-                    />
-                  ) : item.status === "PENDING" && allowAccept ? (
-                    <AcceptForm
-                      session={session}
-                      label="Rolls Received"
-                      onAccept={(count) => handleAccept(item.id, count)}
-                    />
-                  ) : item.status === "PENDING" ? (
-                    <span className="text-amber-700 font-mono">
-                      Awaiting confirmation
-                    </span>
-                  ) : item.confirmedBy ? (
-                    <span className="text-gray-600 font-mono">
-                      Confirmed: <strong>{item.physicalCount} rolls</strong> by{" "}
-                      {item.confirmedBy}
-                    </span>
-                  ) : (
-                    <span className="text-gray-600">
-                      {item.recipient || "—"}
-                    </span>
-                  )}
-                </td>
-                {isOwner && (
-                  <td className="p-2 text-right whitespace-nowrap">
+              return (
+                <tr
+                  key={item.id}
+                  className={`border-t ${item.date === today ? "bg-teal-50/40" : ""}`}
+                >
+                  <td className="p-2 font-mono whitespace-nowrap">
                     {isEditing ? (
-                      <div className="inline-flex gap-1">
-                        <button
-                          type="button"
-                          onClick={() => saveEdit(item)}
-                          title="Save changes"
-                          className="p-1.5 rounded bg-emerald-100 text-emerald-800 hover:bg-emerald-200"
-                        >
-                          <Check size={13} />
-                        </button>
-                        <button
-                          type="button"
-                          onClick={() => setEditingId(null)}
-                          title="Cancel edit"
-                          className="p-1.5 rounded bg-gray-100 text-gray-600 hover:bg-gray-200"
-                        >
-                          <X size={13} />
-                        </button>
-                      </div>
+                      <input
+                        type="date"
+                        value={editDraft.date}
+                        onChange={(e) =>
+                          setEditDraft((d) => ({ ...d, date: e.target.value }))
+                        }
+                        className="inp py-1 text-xs w-32"
+                      />
                     ) : (
-                      <div className="inline-flex gap-1">
-                        <button
-                          type="button"
-                          onClick={() => startEdit(item)}
-                          title="Edit entry"
-                          className="p-1.5 rounded bg-gray-100 text-[#0B3B45] hover:bg-gray-200"
-                        >
-                          <Pencil size={13} />
-                        </button>
-                        <button
-                          type="button"
-                          onClick={() => deleteEntry(item)}
-                          title="Delete entry"
-                          className="p-1.5 rounded bg-red-50 text-[#C4472F] hover:bg-red-100"
-                        >
-                          <Trash2 size={13} />
-                        </button>
-                      </div>
+                      <>
+                        {item.date}
+                        {item.date === today && (
+                          <span className="ml-1.5 px-1.5 py-0.5 rounded bg-teal-100 text-teal-800 text-[10px] font-sans font-bold">
+                            Today
+                          </span>
+                        )}
+                      </>
                     )}
                   </td>
-                )}
-              </tr>
-            );
-          })}
+                  <td className="p-2 font-semibold">
+                    {isEditing && (data?.rollTypes || []).length > 0 ? (
+                      <select
+                        value={editDraft.rollTypeId}
+                        onChange={(e) =>
+                          setEditDraft((d) => ({
+                            ...d,
+                            rollTypeId: e.target.value,
+                          }))
+                        }
+                        className="inp py-1 text-xs min-w-28"
+                      >
+                        {(data?.rollTypes || []).map((t) => (
+                          <option key={t.id} value={t.id}>
+                            {t.name} ({t.standardWeightKg} kg)
+                          </option>
+                        ))}
+                      </select>
+                    ) : rType ? (
+                      `${rType.name} (${rType.standardWeightKg} kg/roll)`
+                    ) : (
+                      item.itemName || "Roll"
+                    )}
+                  </td>
+                  <td className="p-2 text-right font-mono font-bold">
+                    {isEditing ? (
+                      <input
+                        type="number"
+                        min="1"
+                        value={editDraft.qty}
+                        onChange={(e) =>
+                          setEditDraft((d) => ({ ...d, qty: e.target.value }))
+                        }
+                        className="inp py-1 text-xs w-20 text-right"
+                      />
+                    ) : (
+                      `${issuedQty} rolls`
+                    )}
+                  </td>
+                  <td className="p-2 text-right font-mono">
+                    {item.weightKg != null ? `${item.weightKg} kg` : "—"}
+                  </td>
+                  <td className="p-2">
+                    <span
+                      className={`px-2 py-0.5 rounded text-[10px] font-bold ${
+                        item.status === "ACCEPTED"
+                          ? "bg-green-100 text-green-800"
+                          : item.status === "PENDING"
+                            ? "bg-amber-100 text-amber-800"
+                            : "bg-gray-100 text-gray-700"
+                      }`}
+                    >
+                      {statusLabel}
+                    </span>
+                  </td>
+                  <td className="p-2">
+                    {isEditing && item.status === "ACCEPTED" ? (
+                      <input
+                        type="number"
+                        min="1"
+                        max={Number(editDraft.qty) || undefined}
+                        value={editDraft.physicalCount}
+                        onChange={(e) =>
+                          setEditDraft((d) => ({
+                            ...d,
+                            physicalCount: e.target.value,
+                          }))
+                        }
+                        placeholder="Physical rolls"
+                        className="inp py-1 text-xs w-24"
+                      />
+                    ) : item.status === "PENDING" && allowAccept ? (
+                      <AcceptForm
+                        session={session}
+                        isOwner={isOwner}
+                        maxQty={issuedQty}
+                        acceptanceEnabled={acceptanceEnabled}
+                        label="Rolls Received"
+                        onAccept={(count) => handleAccept(item.id, count)}
+                      />
+                    ) : item.status === "PENDING" ? (
+                      <span className="text-amber-700 font-mono">
+                        Awaiting confirmation
+                      </span>
+                    ) : item.confirmedBy ? (
+                      <span className="text-gray-600 font-mono">
+                        Confirmed: <strong>{item.physicalCount} rolls</strong>{" "}
+                        by {item.confirmedBy}
+                      </span>
+                    ) : (
+                      <span className="text-gray-600">
+                        {item.recipient || "—"}
+                      </span>
+                    )}
+                  </td>
+                  {isOwner && (
+                    <td className="p-2 text-right whitespace-nowrap">
+                      {isEditing ? (
+                        <div className="inline-flex gap-1">
+                          <button
+                            type="button"
+                            onClick={() => saveEdit(item)}
+                            title="Save changes"
+                            className="p-1.5 rounded bg-emerald-100 text-emerald-800 hover:bg-emerald-200"
+                          >
+                            <Check size={13} />
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => setEditingId(null)}
+                            title="Cancel edit"
+                            className="p-1.5 rounded bg-gray-100 text-gray-600 hover:bg-gray-200"
+                          >
+                            <X size={13} />
+                          </button>
+                        </div>
+                      ) : (
+                        <div className="inline-flex gap-1">
+                          <button
+                            type="button"
+                            onClick={() => startEdit(item)}
+                            title="Edit entry"
+                            className="p-1.5 rounded bg-gray-100 text-[#0B3B45] hover:bg-gray-200"
+                          >
+                            <Pencil size={13} />
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => deleteEntry(item)}
+                            title="Delete entry"
+                            className="p-1.5 rounded bg-red-50 text-[#C4472F] hover:bg-red-100"
+                          >
+                            <Trash2 size={13} />
+                          </button>
+                        </div>
+                      )}
+                    </td>
+                  )}
+                </tr>
+              );
+            })
+          )}
         </tbody>
       </table>
     </div>
@@ -1110,6 +1390,19 @@ function OwnerBagIntakeTab({ data = {}, mutate, isOwner, showToast }) {
   const [typeName, setTypeName] = useState("");
   const [supplier, setSupplier] = useState("");
   const [qty, setQty] = useState("");
+
+  const [sortOrder, setSortOrder] = useState("desc");
+  const today = todayISO();
+
+  const bagTypeById = useMemo(
+    () => new Map((data?.bagTypes || []).map((t) => [t.id, t])),
+    [data?.bagTypes],
+  );
+
+  const sortedBagIntake = useMemo(
+    () => sortLedgerRows(data?.bagIntake || [], sortOrder),
+    [data?.bagIntake, sortOrder],
+  );
 
   const [editingId, setEditingId] = useState(null);
   const [editDraft, setEditDraft] = useState({
@@ -1139,11 +1432,12 @@ function OwnerBagIntakeTab({ data = {}, mutate, isOwner, showToast }) {
         bId = uid();
       }
     } else {
-      const existing = (data?.bagTypes || []).find(
-        (t) => t.id === selectedBagTypeId,
-      );
+      const existing = bagTypeById.get(selectedBagTypeId);
       if (existing) nameToSave = existing.name;
     }
+
+    const cleanName = nameToSave.trim();
+    const cleanSupplier = supplier.trim();
 
     mutate(
       (prev) => {
@@ -1152,7 +1446,7 @@ function OwnerBagIntakeTab({ data = {}, mutate, isOwner, showToast }) {
           ? prev.bagTypes
           : [
               ...(prev?.bagTypes || []),
-              { id: bId, name: nameToSave.trim(), capacity: 30 },
+              { id: bId, name: cleanName, capacity: 30 },
             ];
 
         return {
@@ -1163,7 +1457,8 @@ function OwnerBagIntakeTab({ data = {}, mutate, isOwner, showToast }) {
               id: uid(),
               date: todayISO(),
               bagTypeId: bId,
-              supplier,
+              bagTypeName: cleanName,
+              supplier: cleanSupplier,
               qty: parsedQty,
             },
             ...(prev?.bagIntake || []),
@@ -1171,7 +1466,7 @@ function OwnerBagIntakeTab({ data = {}, mutate, isOwner, showToast }) {
         };
       },
       "Bag Intake Recorded",
-      `${parsedQty} pcs ${nameToSave}`,
+      `${parsedQty} pcs ${cleanName}`,
     );
 
     setTypeName("");
@@ -1197,6 +1492,8 @@ function OwnerBagIntakeTab({ data = {}, mutate, isOwner, showToast }) {
       return showToast("Quantity must be positive!", "warn");
     }
 
+    const bType = bagTypeById.get(editDraft.bagTypeId);
+
     mutate(
       (prev) => ({
         ...prev,
@@ -1206,6 +1503,7 @@ function OwnerBagIntakeTab({ data = {}, mutate, isOwner, showToast }) {
                 ...item,
                 date: editDraft.date || item.date,
                 bagTypeId: editDraft.bagTypeId || item.bagTypeId,
+                bagTypeName: bType?.name || item.bagTypeName,
                 supplier: editDraft.supplier.trim(),
                 qty: parsedQty,
               }
@@ -1222,8 +1520,7 @@ function OwnerBagIntakeTab({ data = {}, mutate, isOwner, showToast }) {
 
   const deleteBagIntake = (row) => {
     const bagName =
-      (data?.bagTypes || []).find((t) => t.id === row.bagTypeId)?.name ||
-      "Bags";
+      bagTypeById.get(row.bagTypeId)?.name || row.bagTypeName || "Bags";
     if (
       !window.confirm(
         `Delete bag intake entry (${row.qty} pcs of ${bagName} on ${row.date})?`,
@@ -1249,7 +1546,7 @@ function OwnerBagIntakeTab({ data = {}, mutate, isOwner, showToast }) {
     <div className="grid lg:grid-cols-2 gap-4">
       <form
         onSubmit={handleIntake}
-        className="bg-white p-5 rounded-2xl border border-[#DDE3DA] space-y-3"
+        className="bg-white p-5 rounded-2xl border border-[#DDE3DA] space-y-3 h-fit"
       >
         <p className="font-bold text-[#0B3B45]">Owner Packing Bags Intake</p>
 
@@ -1317,9 +1614,17 @@ function OwnerBagIntakeTab({ data = {}, mutate, isOwner, showToast }) {
       </form>
 
       <div className="bg-white p-5 rounded-2xl border border-[#DDE3DA] overflow-x-auto">
-        <p className="font-bold text-[#0B3B45] mb-3">
-          Owner Stock Ledger (Includes Suppliers)
-        </p>
+        <div className="flex flex-wrap items-center justify-between gap-2 mb-3">
+          <p className="font-bold text-[#0B3B45]">
+            Owner Stock Ledger (Includes Suppliers)
+          </p>
+          <SortOrderButton
+            sortOrder={sortOrder}
+            onToggle={() =>
+              setSortOrder((prev) => (prev === "desc" ? "asc" : "desc"))
+            }
+          />
+        </div>
         <table className="w-full text-xs">
           <thead>
             <tr className="bg-[#F7F8F5] text-left">
@@ -1331,125 +1636,150 @@ function OwnerBagIntakeTab({ data = {}, mutate, isOwner, showToast }) {
             </tr>
           </thead>
           <tbody>
-            {(data?.bagIntake || []).map((r) => {
-              const isEditing = editingId === r.id;
-              return (
-                <tr key={r.id} className="border-t">
-                  <td className="p-2 font-mono">
-                    {isEditing ? (
-                      <input
-                        type="date"
-                        value={editDraft.date}
-                        onChange={(e) =>
-                          setEditDraft((d) => ({ ...d, date: e.target.value }))
-                        }
-                        className="inp py-1 text-xs w-32"
-                      />
-                    ) : (
-                      r.date
-                    )}
-                  </td>
-                  <td className="p-2 font-semibold">
-                    {isEditing ? (
-                      <select
-                        value={editDraft.bagTypeId}
-                        onChange={(e) =>
-                          setEditDraft((d) => ({
-                            ...d,
-                            bagTypeId: e.target.value,
-                          }))
-                        }
-                        className="inp py-1 text-xs min-w-28"
-                      >
-                        {(data?.bagTypes || []).map((t) => (
-                          <option key={t.id} value={t.id}>
-                            {t.name}
-                          </option>
-                        ))}
-                      </select>
-                    ) : (
-                      (data?.bagTypes || []).find((t) => t.id === r.bagTypeId)
-                        ?.name || "Bags"
-                    )}
-                  </td>
-                  <td className="p-2 text-blue-800 font-semibold">
-                    {isEditing ? (
-                      <input
-                        value={editDraft.supplier}
-                        onChange={(e) =>
-                          setEditDraft((d) => ({
-                            ...d,
-                            supplier: e.target.value,
-                          }))
-                        }
-                        placeholder="Supplier"
-                        className="inp py-1 text-xs w-28"
-                      />
-                    ) : (
-                      r.supplier || "N/A"
-                    )}
-                  </td>
-                  <td className="p-2 text-right font-mono">
-                    {isEditing ? (
-                      <input
-                        type="number"
-                        min="1"
-                        value={editDraft.qty}
-                        onChange={(e) =>
-                          setEditDraft((d) => ({ ...d, qty: e.target.value }))
-                        }
-                        className="inp py-1 text-xs w-20 text-right"
-                      />
-                    ) : (
-                      r.qty
-                    )}
-                  </td>
-                  {isOwner && (
-                    <td className="p-2 text-right whitespace-nowrap">
+            {sortedBagIntake.length === 0 ? (
+              <tr className="border-t">
+                <td
+                  colSpan={isOwner ? 5 : 4}
+                  className="p-4 text-center text-gray-500"
+                >
+                  No bag intake entries recorded yet.
+                </td>
+              </tr>
+            ) : (
+              sortedBagIntake.map((r) => {
+                const isEditing = editingId === r.id;
+                const bagName =
+                  bagTypeById.get(r.bagTypeId)?.name ||
+                  r.bagTypeName ||
+                  "Bags";
+
+                return (
+                  <tr
+                    key={r.id}
+                    className={`border-t ${r.date === today ? "bg-teal-50/40" : ""}`}
+                  >
+                    <td className="p-2 font-mono whitespace-nowrap">
                       {isEditing ? (
-                        <div className="inline-flex gap-1">
-                          <button
-                            type="button"
-                            onClick={() => saveEditBagIntake(r)}
-                            title="Save changes"
-                            className="p-1.5 rounded bg-emerald-100 text-emerald-800 hover:bg-emerald-200"
-                          >
-                            <Check size={13} />
-                          </button>
-                          <button
-                            type="button"
-                            onClick={() => setEditingId(null)}
-                            title="Cancel edit"
-                            className="p-1.5 rounded bg-gray-100 text-gray-600 hover:bg-gray-200"
-                          >
-                            <X size={13} />
-                          </button>
-                        </div>
+                        <input
+                          type="date"
+                          value={editDraft.date}
+                          onChange={(e) =>
+                            setEditDraft((d) => ({ ...d, date: e.target.value }))
+                          }
+                          className="inp py-1 text-xs w-32"
+                        />
                       ) : (
-                        <div className="inline-flex gap-1">
-                          <button
-                            type="button"
-                            onClick={() => startEditBagIntake(r)}
-                            title="Edit entry"
-                            className="p-1.5 rounded bg-gray-100 text-[#0B3B45] hover:bg-gray-200"
-                          >
-                            <Pencil size={13} />
-                          </button>
-                          <button
-                            type="button"
-                            onClick={() => deleteBagIntake(r)}
-                            title="Delete entry"
-                            className="p-1.5 rounded bg-red-50 text-[#C4472F] hover:bg-red-100"
-                          >
-                            <Trash2 size={13} />
-                          </button>
-                        </div>
+                        <>
+                          {r.date}
+                          {r.date === today && (
+                            <span className="ml-1.5 px-1.5 py-0.5 rounded bg-teal-100 text-teal-800 text-[10px] font-sans font-bold">
+                              Today
+                            </span>
+                          )}
+                        </>
                       )}
                     </td>
-                  )}
-                </tr>
-              );
-            })}
+                    <td className="p-2 font-semibold">
+                      {isEditing ? (
+                        <select
+                          value={editDraft.bagTypeId}
+                          onChange={(e) =>
+                            setEditDraft((d) => ({
+                              ...d,
+                              bagTypeId: e.target.value,
+                            }))
+                          }
+                          className="inp py-1 text-xs min-w-28"
+                        >
+                          {(data?.bagTypes || []).map((t) => (
+                            <option key={t.id} value={t.id}>
+                              {t.name}
+                            </option>
+                          ))}
+                        </select>
+                      ) : (
+                        bagName
+                      )}
+                    </td>
+                    <td className="p-2 text-blue-800 font-semibold">
+                      {isEditing ? (
+                        <input
+                          value={editDraft.supplier}
+                          onChange={(e) =>
+                            setEditDraft((d) => ({
+                              ...d,
+                              supplier: e.target.value,
+                            }))
+                          }
+                          placeholder="Supplier"
+                          className="inp py-1 text-xs w-28"
+                        />
+                      ) : (
+                        r.supplier || "N/A"
+                      )}
+                    </td>
+                    <td className="p-2 text-right font-mono">
+                      {isEditing ? (
+                        <input
+                          type="number"
+                          min="1"
+                          value={editDraft.qty}
+                          onChange={(e) =>
+                            setEditDraft((d) => ({ ...d, qty: e.target.value }))
+                          }
+                          className="inp py-1 text-xs w-20 text-right"
+                        />
+                      ) : (
+                        r.qty
+                      )}
+                    </td>
+                    {isOwner && (
+                      <td className="p-2 text-right whitespace-nowrap">
+                        {isEditing ? (
+                          <div className="inline-flex gap-1">
+                            <button
+                              type="button"
+                              onClick={() => saveEditBagIntake(r)}
+                              title="Save changes"
+                              className="p-1.5 rounded bg-emerald-100 text-emerald-800 hover:bg-emerald-200"
+                            >
+                              <Check size={13} />
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => setEditingId(null)}
+                              title="Cancel edit"
+                              className="p-1.5 rounded bg-gray-100 text-gray-600 hover:bg-gray-200"
+                            >
+                              <X size={13} />
+                            </button>
+                          </div>
+                        ) : (
+                          <div className="inline-flex gap-1">
+                            <button
+                              type="button"
+                              onClick={() => startEditBagIntake(r)}
+                              title="Edit entry"
+                              className="p-1.5 rounded bg-gray-100 text-[#0B3B45] hover:bg-gray-200"
+                            >
+                              <Pencil size={13} />
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => deleteBagIntake(r)}
+                              title="Delete entry"
+                              className="p-1.5 rounded bg-red-50 text-[#C4472F] hover:bg-red-100"
+                            >
+                              <Trash2 size={13} />
+                            </button>
+                          </div>
+                        )}
+                      </td>
+                    )}
+                  </tr>
+                );
+              })
+            )}
           </tbody>
         </table>
       </div>
@@ -1470,13 +1800,19 @@ function IssueBagsTab({
   const [qty, setQty] = useState("");
 
   useEffect(() => {
-    if ((data?.bagTypes || []).length > 0 && !bagTypeId) {
-      setBagTypeId(data.bagTypes[0].id);
+    const types = data?.bagTypes || [];
+    if (types.length > 0 && !types.some((t) => t.id === bagTypeId)) {
+      setBagTypeId(types[0].id);
+    } else if (types.length === 0 && bagTypeId) {
+      setBagTypeId("");
     }
   }, [data?.bagTypes, bagTypeId]);
 
   const handleIssue = (e) => {
     e.preventDefault();
+    const bType = (data?.bagTypes || []).find((t) => t.id === bagTypeId);
+    if (!bType) return showToast("Create or select a bag type first!", "warn");
+
     const parsedQty = Number(qty) || 0;
     if (parsedQty <= 0) return showToast("Quantity must be positive!", "warn");
 
@@ -1488,6 +1824,7 @@ function IssueBagsTab({
             id: uid(),
             date: todayISO(),
             bagTypeId,
+            itemName: bType.name,
             qty: parsedQty,
             status: "PENDING",
             issuedBy: session?.name || "Admin",
@@ -1523,11 +1860,17 @@ function IssueBagsTab({
               className="inp"
               required
             >
-              {(data?.bagTypes || []).map((t) => (
-                <option key={t.id} value={t.id}>
-                  {t.name}
+              {(data?.bagTypes || []).length === 0 ? (
+                <option value="">
+                  No bag types found — add one in Owner Bag Intake first
                 </option>
-              ))}
+              ) : (
+                (data?.bagTypes || []).map((t) => (
+                  <option key={t.id} value={t.id}>
+                    {t.name}
+                  </option>
+                ))
+              )}
             </select>
           </div>
           <div>
@@ -1571,6 +1914,28 @@ function ManagerBagAcceptanceTab({
   showToast,
 }) {
   const managerBags = useMemo(() => computeManagerAcceptedBags(data), [data]);
+  const acceptanceEnabled = Boolean(data?.settings?.warehouseAcceptanceEnabled);
+
+  const toggleAcceptance = () => {
+    if (!isOwner) return;
+    const next = !acceptanceEnabled;
+    mutate(
+      (prev) => ({
+        ...prev,
+        settings: {
+          ...(prev?.settings || {}),
+          warehouseAcceptanceEnabled: next,
+        },
+      }),
+      next ? "Enabled Stock Acceptance" : "Disabled Stock Acceptance",
+      `Owner ${next ? "enabled" : "disabled"} warehouse acceptance`,
+    );
+    showToast(
+      next
+        ? "Warehouse stock acceptance enabled."
+        : "Warehouse stock acceptance disabled.",
+    );
+  };
 
   return (
     <div className="space-y-4">
@@ -1586,6 +1951,12 @@ function ManagerBagAcceptanceTab({
         </p>
       </div>
 
+      <AcceptanceControlBar
+        acceptanceEnabled={acceptanceEnabled}
+        isOwner={isOwner}
+        onToggle={toggleAcceptance}
+      />
+
       <BagIssuanceTable
         data={data}
         mutate={mutate}
@@ -1593,6 +1964,7 @@ function ManagerBagAcceptanceTab({
         isOwner={isOwner}
         showToast={showToast}
         allowAccept
+        acceptanceEnabled={acceptanceEnabled}
         title="Bag Issuance Transfers"
       />
     </div>
@@ -1606,8 +1978,22 @@ function BagIssuanceTable({
   isOwner,
   showToast,
   allowAccept = true,
+  acceptanceEnabled = false,
   title = "Bag Issuance Transfers",
 }) {
+  const [sortOrder, setSortOrder] = useState("desc");
+  const today = todayISO();
+
+  const bagTypeById = useMemo(
+    () => new Map((data?.bagTypes || []).map((t) => [t.id, t])),
+    [data?.bagTypes],
+  );
+
+  const sortedBagIssuance = useMemo(
+    () => sortLedgerRows(data?.bagIssuance || [], sortOrder),
+    [data?.bagIssuance, sortOrder],
+  );
+
   const [editingId, setEditingId] = useState(null);
   const [editDraft, setEditDraft] = useState({
     date: "",
@@ -1617,8 +2003,43 @@ function BagIssuanceTable({
   });
 
   const handleAccept = (issuanceId, physicalCountInput) => {
+    if (!acceptanceEnabled) {
+      return showToast(
+        "Stock acceptance is disabled. Only the Owner can enable it.",
+        "warn",
+      );
+    }
+
+    const issuanceRecord = (data?.bagIssuance || []).find(
+      (i) => i.id === issuanceId,
+    );
+    if (!issuanceRecord) {
+      return showToast("Issuance record not found.", "warn");
+    }
+
+    const issuedQty = Number(issuanceRecord.qty ?? 0);
     const parsedCount = Number(physicalCountInput) || 0;
-    if (parsedCount < 0) return showToast("Count cannot be negative!", "warn");
+
+    if (parsedCount <= 0) {
+      return showToast("Enter a positive physical bag count!", "warn");
+    }
+    if (issuedQty > 0 && parsedCount > issuedQty) {
+      return showToast(
+        `Accepted count (${parsedCount} pcs) cannot exceed issued quantity (${issuedQty} pcs)!`,
+        "warn",
+      );
+    }
+
+    if (isOwner) {
+      const confirmed = window.confirm(
+        `Warning: You are signed in as the Business Owner. Accepting ${parsedCount} packing bags in your own capacity bypasses independent Manager custody verification.\n\nDo you want to continue?`,
+      );
+      if (!confirmed) return;
+    }
+
+    const acceptorName = isOwner
+      ? `${session?.name || "Owner"} (Owner)`
+      : session?.name || "Manager";
 
     mutate(
       (prev) => {
@@ -1628,7 +2049,7 @@ function BagIssuanceTable({
                 ...item,
                 status: "ACCEPTED",
                 accepted: true,
-                confirmedBy: session?.name || "Manager",
+                confirmedBy: acceptorName,
                 physicalCount: parsedCount,
               }
             : item,
@@ -1638,8 +2059,10 @@ function BagIssuanceTable({
           id: uid(),
           ts: new Date().toLocaleTimeString(),
           read: false,
-          title: "Manager Bag Acceptance",
-          msg: `Manager ${session?.name || "Manager"} accepted bag transfer ID #${issuanceId.slice(0, 5)} with physical count: ${parsedCount}`,
+          title: isOwner
+            ? "Owner Bag Acceptance Override"
+            : "Manager Bag Acceptance",
+          msg: `${acceptorName} accepted bag transfer ID #${issuanceId.slice(0, 5)} with physical count: ${parsedCount}`,
         };
 
         return {
@@ -1648,8 +2071,8 @@ function BagIssuanceTable({
           notifications: [notif, ...(prev?.notifications || [])],
         };
       },
-      "Accepted Bag Stock",
-      `Confirmed ${parsedCount} bags`,
+      isOwner ? "Accepted Bag Stock (Owner Capacity)" : "Accepted Bag Stock",
+      `Confirmed ${parsedCount} bags (${acceptorName})`,
     );
 
     showToast("Packing Bags Accepted!");
@@ -1679,10 +2102,14 @@ function BagIssuanceTable({
     if (isAccepted && (!Number.isFinite(parsedPhysical) || parsedPhysical < 0)) {
       return showToast("Accepted physical count cannot be negative!", "warn");
     }
+    if (isAccepted && parsedPhysical > parsedQty) {
+      return showToast(
+        `Accepted physical count (${parsedPhysical}) cannot exceed issued quantity (${parsedQty})!`,
+        "warn",
+      );
+    }
 
-    const bType = (data?.bagTypes || []).find(
-      (t) => t.id === editDraft.bagTypeId,
-    );
+    const bType = bagTypeById.get(editDraft.bagTypeId);
 
     mutate(
       (prev) => ({
@@ -1738,7 +2165,15 @@ function BagIssuanceTable({
 
   return (
     <div className="bg-white p-5 rounded-2xl border border-[#DDE3DA] overflow-x-auto">
-      <p className="font-bold text-[#0B3B45] mb-3">{title}</p>
+      <div className="flex flex-wrap items-center justify-between gap-2 mb-3">
+        <p className="font-bold text-[#0B3B45]">{title}</p>
+        <SortOrderButton
+          sortOrder={sortOrder}
+          onToggle={() =>
+            setSortOrder((prev) => (prev === "desc" ? "asc" : "desc"))
+          }
+        />
+      </div>
       <table className="w-full text-xs">
         <thead>
           <tr className="bg-[#F7F8F5] text-left">
@@ -1751,167 +2186,190 @@ function BagIssuanceTable({
           </tr>
         </thead>
         <tbody>
-          {(data?.bagIssuance || []).map((item) => {
-            const isEditing = editingId === item.id;
-            const bType = (data?.bagTypes || []).find(
-              (t) =>
-                t.id ===
-                (isEditing
-                  ? editDraft.bagTypeId
-                  : item.bagTypeId || item.itemId),
-            );
-            const statusLabel =
-              item.status ||
-              (item.distributionType
-                ? `ISSUED (${item.distributionType.toUpperCase()})`
-                : "RECORDED");
+          {sortedBagIssuance.length === 0 ? (
+            <tr className="border-t">
+              <td
+                colSpan={isOwner ? 6 : 5}
+                className="p-4 text-center text-gray-500"
+              >
+                No bag issuance records yet.
+              </td>
+            </tr>
+          ) : (
+            sortedBagIssuance.map((item) => {
+              const isEditing = editingId === item.id;
+              const issuedQty = Number(item.qty ?? 0);
+              const bType = bagTypeById.get(
+                isEditing ? editDraft.bagTypeId : item.bagTypeId || item.itemId,
+              );
+              const statusLabel =
+                item.status ||
+                (item.distributionType
+                  ? `ISSUED (${item.distributionType.toUpperCase()})`
+                  : "RECORDED");
 
-            return (
-              <tr key={item.id} className="border-t">
-                <td className="p-2 font-mono">
-                  {isEditing ? (
-                    <input
-                      type="date"
-                      value={editDraft.date}
-                      onChange={(e) =>
-                        setEditDraft((d) => ({ ...d, date: e.target.value }))
-                      }
-                      className="inp py-1 text-xs w-32"
-                    />
-                  ) : (
-                    item.date
-                  )}
-                </td>
-                <td className="p-2 font-semibold">
-                  {isEditing && (data?.bagTypes || []).length > 0 ? (
-                    <select
-                      value={editDraft.bagTypeId}
-                      onChange={(e) =>
-                        setEditDraft((d) => ({
-                          ...d,
-                          bagTypeId: e.target.value,
-                        }))
-                      }
-                      className="inp py-1 text-xs min-w-28"
-                    >
-                      {(data?.bagTypes || []).map((t) => (
-                        <option key={t.id} value={t.id}>
-                          {t.name}
-                        </option>
-                      ))}
-                    </select>
-                  ) : (
-                    bType?.name || item.itemName || "Bags"
-                  )}
-                </td>
-                <td className="p-2 text-right font-mono">
-                  {isEditing ? (
-                    <input
-                      type="number"
-                      min="1"
-                      value={editDraft.qty}
-                      onChange={(e) =>
-                        setEditDraft((d) => ({ ...d, qty: e.target.value }))
-                      }
-                      className="inp py-1 text-xs w-20 text-right"
-                    />
-                  ) : (
-                    item.qty
-                  )}
-                </td>
-                <td className="p-2">
-                  <span
-                    className={`px-2 py-0.5 rounded text-[10px] font-bold ${
-                      item.status === "ACCEPTED"
-                        ? "bg-green-100 text-green-800"
-                        : item.status === "PENDING"
-                          ? "bg-amber-100 text-amber-800"
-                          : "bg-gray-100 text-gray-700"
-                    }`}
-                  >
-                    {statusLabel}
-                  </span>
-                </td>
-                <td className="p-2">
-                  {isEditing && item.status === "ACCEPTED" ? (
-                    <input
-                      type="number"
-                      min="0"
-                      value={editDraft.physicalCount}
-                      onChange={(e) =>
-                        setEditDraft((d) => ({
-                          ...d,
-                          physicalCount: e.target.value,
-                        }))
-                      }
-                      placeholder="Physical pcs"
-                      className="inp py-1 text-xs w-24"
-                    />
-                  ) : item.status === "PENDING" && allowAccept ? (
-                    <AcceptForm
-                      session={session}
-                      onAccept={(count) => handleAccept(item.id, count)}
-                    />
-                  ) : item.status === "PENDING" ? (
-                    <span className="text-amber-700 font-mono">
-                      Awaiting confirmation
-                    </span>
-                  ) : item.confirmedBy ? (
-                    <span className="text-gray-500 font-mono">
-                      Confirmed: {item.physicalCount} pcs by {item.confirmedBy}
-                    </span>
-                  ) : (
-                    <span className="text-gray-600">
-                      {item.recipient || "—"}
-                    </span>
-                  )}
-                </td>
-                {isOwner && (
-                  <td className="p-2 text-right whitespace-nowrap">
+              return (
+                <tr
+                  key={item.id}
+                  className={`border-t ${item.date === today ? "bg-teal-50/40" : ""}`}
+                >
+                  <td className="p-2 font-mono whitespace-nowrap">
                     {isEditing ? (
-                      <div className="inline-flex gap-1">
-                        <button
-                          type="button"
-                          onClick={() => saveEdit(item)}
-                          title="Save changes"
-                          className="p-1.5 rounded bg-emerald-100 text-emerald-800 hover:bg-emerald-200"
-                        >
-                          <Check size={13} />
-                        </button>
-                        <button
-                          type="button"
-                          onClick={() => setEditingId(null)}
-                          title="Cancel edit"
-                          className="p-1.5 rounded bg-gray-100 text-gray-600 hover:bg-gray-200"
-                        >
-                          <X size={13} />
-                        </button>
-                      </div>
+                      <input
+                        type="date"
+                        value={editDraft.date}
+                        onChange={(e) =>
+                          setEditDraft((d) => ({ ...d, date: e.target.value }))
+                        }
+                        className="inp py-1 text-xs w-32"
+                      />
                     ) : (
-                      <div className="inline-flex gap-1">
-                        <button
-                          type="button"
-                          onClick={() => startEdit(item)}
-                          title="Edit entry"
-                          className="p-1.5 rounded bg-gray-100 text-[#0B3B45] hover:bg-gray-200"
-                        >
-                          <Pencil size={13} />
-                        </button>
-                        <button
-                          type="button"
-                          onClick={() => deleteEntry(item)}
-                          title="Delete entry"
-                          className="p-1.5 rounded bg-red-50 text-[#C4472F] hover:bg-red-100"
-                        >
-                          <Trash2 size={13} />
-                        </button>
-                      </div>
+                      <>
+                        {item.date}
+                        {item.date === today && (
+                          <span className="ml-1.5 px-1.5 py-0.5 rounded bg-teal-100 text-teal-800 text-[10px] font-sans font-bold">
+                            Today
+                          </span>
+                        )}
+                      </>
                     )}
                   </td>
-                )}
-              </tr>
-            );
-          })}
+                  <td className="p-2 font-semibold">
+                    {isEditing && (data?.bagTypes || []).length > 0 ? (
+                      <select
+                        value={editDraft.bagTypeId}
+                        onChange={(e) =>
+                          setEditDraft((d) => ({
+                            ...d,
+                            bagTypeId: e.target.value,
+                          }))
+                        }
+                        className="inp py-1 text-xs min-w-28"
+                      >
+                        {(data?.bagTypes || []).map((t) => (
+                          <option key={t.id} value={t.id}>
+                            {t.name}
+                          </option>
+                        ))}
+                      </select>
+                    ) : (
+                      bType?.name || item.itemName || "Bags"
+                    )}
+                  </td>
+                  <td className="p-2 text-right font-mono">
+                    {isEditing ? (
+                      <input
+                        type="number"
+                        min="1"
+                        value={editDraft.qty}
+                        onChange={(e) =>
+                          setEditDraft((d) => ({ ...d, qty: e.target.value }))
+                        }
+                        className="inp py-1 text-xs w-20 text-right"
+                      />
+                    ) : (
+                      issuedQty
+                    )}
+                  </td>
+                  <td className="p-2">
+                    <span
+                      className={`px-2 py-0.5 rounded text-[10px] font-bold ${
+                        item.status === "ACCEPTED"
+                          ? "bg-green-100 text-green-800"
+                          : item.status === "PENDING"
+                            ? "bg-amber-100 text-amber-800"
+                            : "bg-gray-100 text-gray-700"
+                      }`}
+                    >
+                      {statusLabel}
+                    </span>
+                  </td>
+                  <td className="p-2">
+                    {isEditing && item.status === "ACCEPTED" ? (
+                      <input
+                        type="number"
+                        min="0"
+                        max={Number(editDraft.qty) || undefined}
+                        value={editDraft.physicalCount}
+                        onChange={(e) =>
+                          setEditDraft((d) => ({
+                            ...d,
+                            physicalCount: e.target.value,
+                          }))
+                        }
+                        placeholder="Physical pcs"
+                        className="inp py-1 text-xs w-24"
+                      />
+                    ) : item.status === "PENDING" && allowAccept ? (
+                      <AcceptForm
+                        session={session}
+                        isOwner={isOwner}
+                        maxQty={issuedQty}
+                        acceptanceEnabled={acceptanceEnabled}
+                        onAccept={(count) => handleAccept(item.id, count)}
+                      />
+                    ) : item.status === "PENDING" ? (
+                      <span className="text-amber-700 font-mono">
+                        Awaiting confirmation
+                      </span>
+                    ) : item.confirmedBy ? (
+                      <span className="text-gray-500 font-mono">
+                        Confirmed: {item.physicalCount} pcs by{" "}
+                        {item.confirmedBy}
+                      </span>
+                    ) : (
+                      <span className="text-gray-600">
+                        {item.recipient || "—"}
+                      </span>
+                    )}
+                  </td>
+                  {isOwner && (
+                    <td className="p-2 text-right whitespace-nowrap">
+                      {isEditing ? (
+                        <div className="inline-flex gap-1">
+                          <button
+                            type="button"
+                            onClick={() => saveEdit(item)}
+                            title="Save changes"
+                            className="p-1.5 rounded bg-emerald-100 text-emerald-800 hover:bg-emerald-200"
+                          >
+                            <Check size={13} />
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => setEditingId(null)}
+                            title="Cancel edit"
+                            className="p-1.5 rounded bg-gray-100 text-gray-600 hover:bg-gray-200"
+                          >
+                            <X size={13} />
+                          </button>
+                        </div>
+                      ) : (
+                        <div className="inline-flex gap-1">
+                          <button
+                            type="button"
+                            onClick={() => startEdit(item)}
+                            title="Edit entry"
+                            className="p-1.5 rounded bg-gray-100 text-[#0B3B45] hover:bg-gray-200"
+                          >
+                            <Pencil size={13} />
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => deleteEntry(item)}
+                            title="Delete entry"
+                            className="p-1.5 rounded bg-red-50 text-[#C4472F] hover:bg-red-100"
+                          >
+                            <Trash2 size={13} />
+                          </button>
+                        </div>
+                      )}
+                    </td>
+                  )}
+                </tr>
+              );
+            })
+          )}
         </tbody>
       </table>
     </div>

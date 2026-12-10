@@ -508,13 +508,37 @@ export default function App() {
 
   useEffect(() => {
     if (!session || !organization) return;
-    if (organization.productId !== PRODUCTS.water.id) {
-      if (page !== organization.productId) {
-        handlePageChange(organization.productId);
+    if (organization.productId === PRODUCTS.supermarket.id) {
+      const allowedSupermarketPages = [
+        "supermarket:pos",
+        ...(session.role === "owner" || session.role === "manager"
+          ? ["supermarket:inventory", "supermarket:reports"]
+          : []),
+        "supermarket:cashbook",
+        ...(session.role === "owner" ? ["supermarket:settings", "audit"] : []),
+        "terms",
+      ];
+      if (!allowedSupermarketPages.includes(page)) {
+        handlePageChange("supermarket:pos");
       }
       return;
     }
-    if (isProductPage(page) || !hasPermission(session.role, page)) {
+    if (organization.productId === PRODUCTS.electricalShop.id) {
+      const allowedElectricalPages = [
+        PRODUCTS.electricalShop.id,
+        ...(session.role === "owner" ? ["audit"] : []),
+        "terms",
+      ];
+      if (!allowedElectricalPages.includes(page)) {
+        handlePageChange(PRODUCTS.electricalShop.id);
+      }
+      return;
+    }
+    if (
+      isProductPage(page) ||
+      page.startsWith("supermarket:") ||
+      !hasPermission(session.role, page)
+    ) {
       const landingPage = getRoleMeta(session.role).defaultLandingPage;
       if (landingPage !== page) handlePageChange(landingPage);
     }
@@ -1373,14 +1397,31 @@ export default function App() {
   } else {
     const isCurrentProductPage =
       isProductPage(page) && page === organization.productId;
+    const isSupermarketSubPage =
+      organization.productId === PRODUCTS.supermarket.id &&
+      (page.startsWith("supermarket:") ||
+        page === "terms" ||
+        (page === "audit" && session.role === "owner"));
+    const isElectricalSubPage =
+      organization.productId === PRODUCTS.electricalShop.id &&
+      (page === PRODUCTS.electricalShop.id ||
+        page === "terms" ||
+        (page === "audit" && session.role === "owner"));
+
     const activePage =
-      organization.productId !== PRODUCTS.water.id
-        ? organization.productId
-        : isCurrentProductPage
+      organization.productId === PRODUCTS.supermarket.id
+        ? isSupermarketSubPage
           ? page
-          : hasPermission(session.role, page)
+          : "supermarket:pos"
+        : organization.productId === PRODUCTS.electricalShop.id
+          ? isElectricalSubPage
             ? page
-            : getRoleMeta(session.role).defaultLandingPage;
+            : PRODUCTS.electricalShop.id
+          : isCurrentProductPage
+            ? page
+            : hasPermission(session.role, page)
+              ? page
+              : getRoleMeta(session.role).defaultLandingPage;
 
     screen = (
       <div className="min-h-screen bg-[#F2F4EF] dark:bg-[#0B1417] text-[#16211F] dark:text-gray-100 font-body transition-colors">
@@ -1555,8 +1596,20 @@ export default function App() {
                       <ElectricalShopDashboard />
                     )}
                   {organization.productId === PRODUCTS.supermarket.id &&
-                    activePage === PRODUCTS.supermarket.id && (
-                      <SupermarketDashboard />
+                    activePage.startsWith("supermarket:") && (
+                      <SupermarketDashboard
+                        data={data}
+                        mutate={mutate}
+                        session={session}
+                        organization={organization}
+                        syncStatus={syncStatus}
+                        showToast={showToast}
+                        onSaveBusinessDetails={handleSaveBusinessDetails}
+                        activeSection={activePage.replace("supermarket:", "")}
+                        onSectionChange={(sec) =>
+                          handlePageChange(`supermarket:${sec}`)
+                        }
+                      />
                     )}
                 </Suspense>
               </WorkspacePageBoundary>
