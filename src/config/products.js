@@ -11,6 +11,17 @@ export const PRODUCTS = {
     id: "supermarket",
     name: "Supermarket",
   },
+  pharmacy: {
+    id: "pharmacy",
+    label: "Pharmacy & Dispensary",
+    navItems: [
+      { id: "pharmacy:pos", label: "Dispensary & POS", roles: ["owner", "manager", "cashier"] },
+      { id: "pharmacy:inventory", label: "Drugs & Batches", roles: ["owner", "manager"] },
+      { id: "pharmacy:clinical", label: "Expiry & Rx Register", roles: ["owner", "manager"] },
+      { id: "pharmacy:cashbook", label: "Sales & Cashbook", roles: ["owner", "manager", "cashier"] },
+      { id: "pharmacy:settings", label: "Pharmacy Settings", roles: ["owner"] },
+    ],
+  },
 };
 
 export const PRODUCT_OPTIONS = Object.values(PRODUCTS);
@@ -22,24 +33,3 @@ export const isProductPage = (pageId) =>
   PRODUCT_OPTIONS.some(
     (product) => product.id !== PRODUCTS.water.id && product.id === pageId,
   );
-
-  ghana-pos-monorepo/
-│
-├── packages/
-│   ├── core/
-│   │   ├── db/                    # Dexie.js schema + Outbox sync queue to Supabase
-│   │   ├── event-bus/             # Typed Pub/Sub events
-│   │   ├── auth/                  # Offline PIN lock + cached Supabase JWT session
-│   │   ├── hardware/              # WebUSB / WebSerial thermal printer & barcode listener
-│   │   └── types/                 # Shared types (pesewas integers, UUIDv7)
-│   ├── ui/                        # Tailwind v4 touch + keyboard-first POS components
-│   ├── domain-pos-checkout/       # Fast scan cart, hold/recall, offline receipt print
-│   ├── domain-inventory/          # Catalog, multi-UOM barcodes, append-only stock ledger
-│   ├── domain-payments/           # Cash, MoMo (online STK + offline ref), split tender
-│   ├── domain-tax-ghana/          # VAT/NHIL/GETFund + GRA E-VAT offline queue
-│   ├── domain-shifts/             # Till open/close, blind cash count, Z-report
-│   └── domain-reports/            # Owner sales & shrinkage dashboards
-│
-├── tooling/
-│   ├── eslint-config/             # Enforces zero cross-domain imports
-│   └── tsconfig/

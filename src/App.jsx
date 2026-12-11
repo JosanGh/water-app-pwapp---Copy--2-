@@ -1592,25 +1592,38 @@ export default function App() {
                     <TermsAndPolicy companyName={organization.name} />
                   )}
                   {organization.productId === PRODUCTS.electricalShop.id &&
-                    activePage === PRODUCTS.electricalShop.id && (
-                      <ElectricalShopDashboard />
-                    )}
+                  (activePage === PRODUCTS.electricalShop.id ||
+                    activePage.startsWith("electrical:")) && (
+                    <ElectricalShopDashboard
+                      data={data}
+                      mutate={mutate}
+                      session={session}
+                      organization={organization}
+                      syncStatus={syncStatus}
+                      activeSection={
+                        activePage.startsWith("electrical:")
+                          ? activePage.replace("electrical:", "")
+                          : undefined
+                      }
+                      onSectionChange={(sec) => handlePageChange(`electrical:${sec}`)}
+                      onSaveBusinessDetails={handleSaveBusinessDetails}
+                      showToast={showToast}
+                    />
+                  )}
                   {organization.productId === PRODUCTS.supermarket.id &&
-                    activePage.startsWith("supermarket:") && (
-                      <SupermarketDashboard
-                        data={data}
-                        mutate={mutate}
-                        session={session}
-                        organization={organization}
-                        syncStatus={syncStatus}
-                        showToast={showToast}
-                        onSaveBusinessDetails={handleSaveBusinessDetails}
-                        activeSection={activePage.replace("supermarket:", "")}
-                        onSectionChange={(sec) =>
-                          handlePageChange(`supermarket:${sec}`)
-                        }
-                      />
-                    )}
+                  activePage.startsWith("supermarket:") && (
+                    <SupermarketDashboard
+                      data={data}
+                      mutate={mutate}
+                      session={session}
+                      organization={organization}
+                      syncStatus={syncStatus}
+                      activeSection={activePage.replace("supermarket:", "")}
+                      onSectionChange={(sec) => handlePageChange(`supermarket:${sec}`)}
+                      onSaveBusinessDetails={handleSaveBusinessDetails}
+                      showToast={showToast}
+                    />
+                  )}
                 </Suspense>
               </WorkspacePageBoundary>
             </main>

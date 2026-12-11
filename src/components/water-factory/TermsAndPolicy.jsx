@@ -85,16 +85,34 @@ const policySections = [
     ],
   },
   {
-    id: "privacy-retention",
-    title: "10. Third-Party Infrastructure, Data Retention, and Rights",
+    id: "data-roles-compliance",
+    title: "10. B2B Data Controller & Processor Roles (Ghana Act 843)",
     paragraphs: [
-      "The deployed Service relies on configured cloud database/authentication and web-hosting providers to deliver and store workspace operations under their respective security and privacy terms. The deploying business operator should publish its legal entity details and applicable local privacy disclosures when offering the Service publicly.",
-      "Companies determine what records to retain and for how long to meet tax, employment, and accounting laws. Staff requests for data access, correction, export, or deletion should be directed to the Company Owner or administrator, as deleting local browser data does not erase cloud records or infrastructure backups.",
+      "This Service is provided strictly on a business-to-business (B2B) basis to registered companies and organizations (“Customer Companies”). Under Ghana’s Data Protection Act, 2012 (Act 843), each Customer Company acts as the Data Controller for all employee, contractor, customer, supplier, and operational personal data entered into its workspace. The Customer Company is responsible for ensuring it has a lawful basis and has provided any required notices to individuals whose data it records.",
+      `${SERVICE_OPERATOR.businessName} acts as a Data Processor when hosting, synchronizing, and securing workspace records on the Customer Company’s documented instructions, and acts as an independent Data Controller only for direct account administration, subscription billing, security telemetry, and legal compliance logs.`,
+      "We do not sell, rent, or monetize Customer Company operational records or personal data, nor do we use tenant business data for third-party advertising.",
+    ],
+  },
+  {
+    id: "infrastructure-transfers-security",
+    title: "11. Third-Party Sub-Processors, Cross-Border Hosting, and Security Incidents",
+    paragraphs: [
+      "To operate the Service, we rely on vetted cloud database, authentication, and web-hosting infrastructure providers acting as sub-processors under contractual confidentiality and security obligations. Because cloud infrastructure may process or replicate data in data centers outside the Republic of Ghana, Customer Companies acknowledge and authorize cross-border data transfers subject to appropriate technical and organizational safeguards (including TLS encryption in transit, authenticated row-level tenant isolation, and encrypted local offline vaults).",
+      `If ${SERVICE_OPERATOR.businessName} becomes aware of a confirmed personal data breach affecting Customer Company cloud records, we will notify the affected Customer Company owner without undue delay (and as soon as reasonably practicable) with available details of the incident, affected scope, and remediation steps so the Customer Company can fulfill any reporting obligations to the Data Protection Commission (DPC) and affected individuals.`,
+    ],
+  },
+  {
+    id: "retention-rights",
+    title: "12. Data Retention, Workspace Offboarding, and Individual Rights",
+    paragraphs: [
+      "Active workspace records are retained for as long as the Customer Company maintains an active account or as required by applicable tax, accounting, employment, and statutory record-keeping laws in Ghana. Upon verified workspace termination or written owner request, active cloud tenant records are scheduled for deletion or anonymization within a reasonable offboarding window, except where retention is required by law or in immutable security audit/backup archives until routine rotation.",
+      "Under the Data Protection Act, 2012 (Act 843), individuals have statutory rights regarding their personal data, including the right to request access to personal data held about them, request correction or deletion of inaccurate or unlawfully processed data, and object to or prevent processing in applicable circumstances.",
+      `Because Customer Companies control their own workspace records, staff, contractors, and end-customers should direct access, correction, export, or deletion requests to the relevant Customer Company Owner first; ${SERVICE_OPERATOR.businessName} will reasonably assist Customer Companies in fulfilling verified requests. Individuals may also contact ${SERVICE_OPERATOR.businessName} at ${SERVICE_OPERATOR.contactEmail} for platform-account inquiries or lodge a complaint with the Data Protection Commission (DPC) of Ghana if a privacy concern is not resolved.`,
     ],
   },
   {
     id: "liability",
-    title: "11. Disclaimers and Limitation of Liability",
+    title: "13. Disclaimers and Limitation of Liability",
     paragraphs: [
       "The Service is provided on an “AS IS” and “AS AVAILABLE” basis without warranties of uninterrupted availability, error-free synchronization, or fitness for a specific regulatory filing. While authenticated access, tenant isolation, and encrypted offline vaults are implemented, no web or local storage environment is completely immune to failure or unauthorized access.",
       "To the maximum extent permitted by applicable law, the Service provider is not liable for indirect, incidental, or consequential damages—including lost revenue, stock shrinkage, tax penalties, or unrecoverable offline entries caused by device loss, browser cache clearing, or unverified entries.",
@@ -102,10 +120,10 @@ const policySections = [
   },
   {
     id: "termination",
-    title: "12. Operator Identity, Suspension, Governing Law, and Updates",
+    title: "14. Operator Identity, Suspension, Governing Law, and Updates",
     paragraphs: [
       `This Service is operated by ${SERVICE_OPERATOR.businessName} (${SERVICE_OPERATOR.address}). Access may be suspended or terminated if a workspace violates these Terms, engages in abusive activity, or fails to maintain a valid subscription. Workspace owners may revoke individual member access at any time.`,
-      `These Terms are governed by and construed in accordance with the laws of ${SERVICE_OPERATOR.jurisdiction}, without regard to conflict-of-law principles.`,
+      `These Terms are governed by and construed in accordance with the laws of ${SERVICE_OPERATOR.jurisdiction}, including the Data Protection Act, 2012 (Act 843), without regard to conflict-of-law principles.`,
       `We may revise this notice as features or legal requirements evolve; the effective date appears at the top of this page. For legal notices, privacy/data requests, billing inquiries, or security reports, contact ${SERVICE_OPERATOR.businessName} at ${SERVICE_OPERATOR.contactEmail} or ${SERVICE_OPERATOR.contactPhone}.`,
     ],
   },
