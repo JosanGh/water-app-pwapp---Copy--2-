@@ -1,0 +1,519 @@
+import { Component, useMemo, useState, type ReactNode } from "react";
+import {
+  AlertTriangle,
+  HeartPulse,
+  ShieldAlert,
+} from "lucide-react";
+import { fmtGHS, todayISO, uid } from "../../lib/helpers";
+import { DEFAULT_EXPENSE_CATEGORIES } from "../../lib/storage";
+import type {
+  PharmacyBankDeposit,
+  PharmacyDebtPayment,
+  PharmacyDrug,
+  PharmacyExpense,
+  PharmacySaleRecord,
+  PharmacyTabId,
+} from "./types";
+import {
+  deductPharmacyBatches,
+  getDrugSellableStock,
+  getExpiryAlerts,
+} from "./engine";
+import { PharmacyPosView } from "./pos/PharmacyPosView";
+import { PharmacyInventoryView } from "./inventory/PharmacyInventoryView";
+import { PharmacyClinicalView } from "./clinical/PharmacyClinicalView";
+import { PharmacyCashbookView } from "./cashbook/PharmacyCashbookView";
+import { PharmacySettingsView } from "./settings/PharmacySettingsView";
+import { PharmacyReceiptModal } from "./receipts/PharmacyReceiptModal";
+
+const DEFAULT_PHARMACY_CATEGORIES = [
+  "Antibiotics & Anti-infectives",
+  "Analgesics & Antipyretics",
+  "Antimalarials",
+  "Cardiovascular & BP",
+  "Diabetes & Endocrine",
+  "Respiratory & Allergy",
+  "Gastrointestinal",
+  "Vitamins & Supplements",
+  "Topical & Dermatological",
+  "First Aid & Medical Supplies",
+];
+
+class SectionBoundary extends Component<
+  { sectionName: string; children: ReactNode },
+  { failed: boolean }
+> {
+  state = { failed: false };
+
+  static getDerivedStateFromError() {
+    return { failed: true };
+  }
+
+  componentDidCatch(error: unknown) {
+    console.error(`Pharmacy section "${this.props.sectionName}" crashed:`, error);
+  }
+
+  render() {
+    if (this.state.failed) {
+      return (
+        <div
+          role="alert"
+          className="rounded-2xl border border-rose-300 dark:border-rose-800 bg-rose-50 dark:bg-rose-950/40 p-5 text-sm text-rose-950 dark:text-rose-100 space-y-2"
+        >
+          <p className="font-bold">
+            The {this.props.sectionName} view hit an unexpected display error.
+          </p>
+          <p>All other pharmacy screens and saved records remain safe.</p>
+          <button
+            type="button"
+            onClick={() => this.setState({ failed: false })}
+            className="px-3.5 py-1.5 rounded-xl bg-[#1B6B4A] text-white text-xs font-semibold hover:bg-[#15563B]"
+          >
+            Reload view
+          </button>
+        </div>
+      );
+    }
+    return this.props.children;
+  }
+}
+
+export interface PharmacyDashboardProps {
+  data?: Record<string, any>;
+  mutate?: (
+    updater: (prev: Record<string, any>) => Record<string, any>,
+    action: string,
+    detail?: string,
+  ) => void;
+  session?: { name?: string; role?: string; id?: string };
+  organization?: { id?: string; name?: string; role?: string } | null;
+  syncStatus?: string;
+  activeSection?: PharmacyTabId;
+  onSaveBusinessDetails?: (details: {
+    name: string;
+    phone: string;
+    address: string;
+    tin: string;
+  }) => Promise<void>;
+  showToast?: (msg: string, tone?: "ok" | "warn") => void;
+}
+
+const SECTION_TITLES: Record<PharmacyTabId, { title: string; subtitle: string }> = {
+  pos: {
+    title: "Dispensary & Counter POS",
+    subtitle: "FEFO batch dispensing, NHIS co-pay, dosage labels & instant receipts",
+  },
+  inventory: {
+    title: "Medicine Catalog & Batch Intake",
+    subtitle: "Manage formulations, pack sizes, supplier batches & expiry dates",
+  },
+  clinical: {
+    title: "Expiry Quarantine & Prescription Register",
+    subtitle: "Monitor expiring stock and audit POM / Controlled dispensing logs",
+  },
+  cashbook: {
+    title: "Sales History, Credit & Cashbook",
+    subtitle: "Dispensed receipts, patient credit repayments, expenses & bank deposits",
+  },
+  settings: {
+    title: "Pharmacy & Licensing Settings",
+    subtitle: "Facility details, Pharmacy Council license, tax & receipt notice",
+  },
+};
+
+export function PharmacyDashboard({
+  data = {},
+  mutate,
+  session = { name: "Dispenser", role: "cashier" },
+  organization = null,
+  syncStatus = "idle",
+  activeSection = "pos",
+  onSaveBusinessDetails,
+  showToast = () => {},
+}: PharmacyDashboardProps) {
+  const userRole = String(session?.role || "cashier").toLowerCase();
+  const userName = session?.name || "Dispenser";
+  const isCashierOnly = userRole === "cashier";
+  const isOwner = userRole === "owner";
+
+  const currentSection: PharmacyTabId = isCashierOnly
+    ? activeSection === "cashbook"
+      ? "cashbook"
+      : "pos"
+    : activeSection || "pos";
+
+  const [receiptSale, setReceiptSale] = useState<PharmacySaleRecord | null>(null);
+
+  const isMigrationLocked =
+    syncStatus === "migration_required" || syncStatus === "legacy_conflict";
+
+  const drugs: PharmacyDrug[] = useMemo(
+    () =>
+      Array.isArray(data?.settings?.pharmacyDrugs)
+        ? data.settings.pharmacyDrugs
+        : [],
+    [data?.settings?.pharmacyDrugs],
+  );
+  const categories: string[] = useMemo(
+    () =>
+      Array.isArray(data?.settings?.pharmacyCategories) &&
+      data.settings.pharmacyCategories.length
+        ? data.settings.pharmacyCategories
+        : DEFAULT_PHARMACY_CATEGORIES,
+    [data?.settings?.pharmacyCategories],
+  );
+  const sales: PharmacySaleRecord[] = useMemo(
+    () => (Array.isArray(data?.sales) ? data.sales : []),
+    [data?.sales],
+  );
+  const debtPayments: PharmacyDebtPayment[] = useMemo(
+    () => (Array.isArray(data?.debtPayments) ? data.debtPayments : []),
+    [data?.debtPayments],
+  );
+  const expenses: PharmacyExpense[] = useMemo(
+    () => (Array.isArray(data?.expenses) ? data.expenses : []),
+    [data?.expenses],
+  );
+  const bankDeposits: PharmacyBankDeposit[] = useMemo(
+    () => (Array.isArray(data?.bankDeposits) ? data.bankDeposits : []),
+    [data?.bankDeposits],
+  );
+  const expenseCategories: string[] = useMemo(
+    () =>
+      Array.isArray(data?.expenseCategories) && data.expenseCategories.length
+        ? data.expenseCategories
+        : DEFAULT_EXPENSE_CATEGORIES || [
+            "Drug Wholesale Restock",
+            "Cold-Chain & Power",
+            "Pharmacy Council & FDA Fees",
+            "Shop Rent",
+            "Miscellaneous",
+          ],
+    [data?.expenseCategories],
+  );
+
+  const taxRatePercent = Number(data?.settings?.pharmacyTaxRatePercent ?? 0);
+  const councilLicenseNo = String(data?.settings?.pharmacyLicenseNo ?? "");
+  const receiptFooter = String(
+    data?.settings?.pharmacyReceiptFooter ??
+      "Medicines dispensed in good condition cannot be returned. Keep out of reach of children.",
+  );
+
+  const today = todayISO();
+
+  const kpis = useMemo(() => {
+    const activeToday = sales.filter((s) => !s.voided && s.date === today);
+    const todayRevenue = activeToday.reduce(
+      (sum, r) => sum + Number(r.totalAmount || 0),
+      0,
+    );
+    const todayProfit = activeToday.reduce(
+      (sum, r) => sum + Number(r.grossProfit || 0),
+      0,
+    );
+    const lowStockCount = drugs.filter(
+      (d) => getDrugSellableStock(d, today) <= Number(d.reorderLevel || 0),
+    ).length;
+    const expiry = getExpiryAlerts(drugs, today);
+
+    return {
+      todayRevenue,
+      todayProfit,
+      dispensedCount: activeToday.length,
+      lowStockCount,
+      urgentExpiryCount: expiry.expired.length + expiry.within30Days.length,
+    };
+  }, [sales, drugs, today]);
+
+  const handleCompleteSale = (sale: PharmacySaleRecord) => {
+    if (!mutate) {
+      showToast("Workspace sync is not connected in App.jsx.", "warn");
+      return;
+    }
+    const nextDrugs = deductPharmacyBatches(drugs, sale.items);
+    mutate(
+      (prev) => ({
+        ...prev,
+        sales: [sale, ...(prev.sales || [])],
+        settings: {
+          ...prev.settings,
+          pharmacyDrugs: nextDrugs,
+        },
+      }),
+      "Dispensed Pharmacy Sale",
+      `${sale.receiptNo} · ${fmtGHS(sale.totalAmount)}`,
+    );
+    setReceiptSale(sale);
+  };
+
+  const handleSaveDrugs = (
+    nextDrugs: PharmacyDrug[],
+    auditTitle: string,
+    auditDetail: string,
+    intakeEntry?: Record<string, unknown>,
+  ) => {
+    if (!mutate) return;
+    mutate(
+      (prev) => ({
+        ...prev,
+        intake: intakeEntry
+          ? [{ id: uid(), ...intakeEntry }, ...(prev.intake || [])]
+          : prev.intake || [],
+        settings: {
+          ...prev.settings,
+          pharmacyDrugs: nextDrugs,
+        },
+      }),
+      auditTitle,
+      auditDetail,
+    );
+  };
+
+  const meta = SECTION_TITLES[currentSection] || SECTION_TITLES.pos;
+
+  return (
+    <div className="space-y-5">
+      {!mutate && (
+        <div
+          role="alert"
+          className="rounded-xl border border-amber-300 bg-amber-50 dark:bg-amber-950/50 dark:border-amber-700 p-4 text-xs text-amber-950 dark:text-amber-100 flex items-center gap-2"
+        >
+          <AlertTriangle size={16} />
+          <span>Connect PharmacyDashboard props in App.jsx to enable live persistence.</span>
+        </div>
+      )}
+
+      {/* Botanical Pharmacy Header & Live KPI Strip */}
+      <div className="rounded-2xl bg-gradient-to-r from-[#134E36] via-[#1B6B4A] to-[#16697A] dark:from-[#0E2E22] dark:via-[#143D2D] dark:to-[#113A44] p-5 text-white shadow-sm">
+        <div className="flex flex-wrap items-start justify-between gap-4">
+          <div className="space-y-1">
+            <div className="inline-flex items-center gap-1.5 rounded-full bg-white/15 px-2.5 py-0.5 text-[11px] font-semibold tracking-wide">
+              <HeartPulse size={13} className="text-emerald-200" />
+              <span>
+                {data?.businessDetails?.name || organization?.name || "Pharmacy"}
+                {councilLicenseNo ? ` · Reg: ${councilLicenseNo}` : ""}
+              </span>
+            </div>
+            <h1 className="font-display font-extrabold text-xl sm:text-2xl tracking-tight">
+              {meta.title}
+            </h1>
+            <p className="text-xs text-emerald-100/90">{meta.subtitle}</p>
+          </div>
+
+          <div className="grid grid-cols-2 sm:grid-cols-4 gap-2.5 w-full lg:w-auto">
+            <div className="rounded-xl bg-white/12 backdrop-blur-sm border border-white/15 px-3.5 py-2.5">
+              <p className="text-[10px] font-semibold uppercase tracking-wider text-emerald-100">
+                Today&apos;s Dispensed
+              </p>
+              <p className="font-mono font-extrabold text-sm sm:text-base text-white">
+                {fmtGHS(kpis.todayRevenue)}
+              </p>
+            </div>
+
+            {!isCashierOnly && (
+              <div className="rounded-xl bg-white/12 backdrop-blur-sm border border-white/15 px-3.5 py-2.5">
+                <p className="text-[10px] font-semibold uppercase tracking-wider text-emerald-100">
+                  Gross Margin
+                </p>
+                <p className="font-mono font-extrabold text-sm sm:text-base text-emerald-200">
+                  {fmtGHS(kpis.todayProfit)}
+                </p>
+              </div>
+            )}
+
+            <div className="rounded-xl bg-white/12 backdrop-blur-sm border border-white/15 px-3.5 py-2.5">
+              <p className="text-[10px] font-semibold uppercase tracking-wider text-emerald-100">
+                Low Stock
+              </p>
+              <p
+                className={`font-mono font-extrabold text-sm sm:text-base ${
+                  kpis.lowStockCount > 0 ? "text-amber-300" : "text-emerald-200"
+                }`}
+              >
+                {kpis.lowStockCount} SKUs
+              </p>
+            </div>
+
+            <div className="rounded-xl bg-white/12 backdrop-blur-sm border border-white/15 px-3.5 py-2.5">
+              <p className="text-[10px] font-semibold uppercase tracking-wider text-emerald-100">
+                Expiry Watch
+              </p>
+              <p
+                className={`font-mono font-extrabold text-sm sm:text-base flex items-center gap-1 ${
+                  kpis.urgentExpiryCount > 0 ? "text-rose-200" : "text-emerald-200"
+                }`}
+              >
+                {kpis.urgentExpiryCount > 0 && <ShieldAlert size={14} />}
+                {kpis.urgentExpiryCount} Batches
+              </p>
+            </div>
+          </div>
+        </div>
+      </div>
+
+      {/* Single Active Section Mounted in Isolated Error Boundary */}
+      {currentSection === "pos" && (
+        <SectionBoundary key="pos" sectionName="Dispensary & POS">
+          <PharmacyPosView
+            drugs={drugs}
+            categories={categories}
+            taxRatePercent={taxRatePercent}
+            dispenserName={userName}
+            isMigrationLocked={isMigrationLocked}
+            onCompleteSale={handleCompleteSale}
+            showToast={showToast}
+          />
+        </SectionBoundary>
+      )}
+
+      {currentSection === "inventory" && !isCashierOnly && (
+        <SectionBoundary key="inventory" sectionName="Drugs & Batches">
+          <PharmacyInventoryView
+            drugs={drugs}
+            categories={categories}
+            userName={userName}
+            isOwner={isOwner}
+            isMigrationLocked={isMigrationLocked}
+            onSaveDrugs={handleSaveDrugs}
+            showToast={showToast}
+          />
+        </SectionBoundary>
+      )}
+
+      {currentSection === "clinical" && !isCashierOnly && (
+        <SectionBoundary key="clinical" sectionName="Expiry & Rx Register">
+          <PharmacyClinicalView
+            drugs={drugs}
+            sales={sales}
+            isMigrationLocked={isMigrationLocked}
+            onSaveDrugs={handleSaveDrugs}
+            onViewReceipt={setReceiptSale}
+            showToast={showToast}
+          />
+        </SectionBoundary>
+      )}
+
+      {currentSection === "cashbook" && (
+        <SectionBoundary key="cashbook" sectionName="Sales & Cashbook">
+          <PharmacyCashbookView
+            drugs={drugs}
+            sales={sales}
+            debtPayments={debtPayments}
+            expenses={expenses}
+            bankDeposits={bankDeposits}
+            expenseCategories={expenseCategories}
+            userRole={userRole}
+            userName={userName}
+            isMigrationLocked={isMigrationLocked}
+            onVoidSale={({ saleId, nextDrugs, voidReason, voidedBy, voidedAt }) => {
+              if (!mutate) return;
+              mutate(
+                (prev) => ({
+                  ...prev,
+                  sales: (prev.sales || []).map((s: PharmacySaleRecord) =>
+                    s.id === saleId
+                      ? { ...s, voided: true, voidReason, voidedBy, voidedAt }
+                      : s,
+                  ),
+                  settings: { ...prev.settings, pharmacyDrugs: nextDrugs },
+                }),
+                "Voided Pharmacy Sale",
+                `${saleId} · ${voidReason}`,
+              );
+            }}
+            onRecordDebtPayment={(payment) => {
+              if (!mutate) return;
+              mutate(
+                (prev) => ({
+                  ...prev,
+                  debtPayments: [payment, ...(prev.debtPayments || [])],
+                }),
+                "Recorded Pharmacy Credit Payment",
+                `${payment.customerName} · ${fmtGHS(payment.amount)}`,
+              );
+            }}
+            onRecordExpense={(expense) => {
+              if (!mutate) return;
+              mutate(
+                (prev) => ({
+                  ...prev,
+                  expenses: [expense, ...(prev.expenses || [])],
+                }),
+                "Recorded Pharmacy Expense",
+                `${expense.category} · ${fmtGHS(expense.amount)}`,
+              );
+            }}
+            onRecordDeposit={(deposit) => {
+              if (!mutate) return;
+              mutate(
+                (prev) => ({
+                  ...prev,
+                  bankDeposits: [deposit, ...(prev.bankDeposits || [])],
+                }),
+                "Recorded Pharmacy Bank Deposit",
+                `${deposit.bankName} · ${fmtGHS(deposit.amount)}`,
+              );
+            }}
+            onViewReceipt={setReceiptSale}
+            showToast={showToast}
+          />
+        </SectionBoundary>
+      )}
+
+      {currentSection === "settings" && !isCashierOnly && (
+        <SectionBoundary key="settings" sectionName="Pharmacy Settings">
+          <PharmacySettingsView
+            businessDetails={data?.businessDetails}
+            taxRatePercent={taxRatePercent}
+            councilLicenseNo={councilLicenseNo}
+            receiptFooter={receiptFooter}
+            pharmacyCategories={categories}
+            expenseCategories={expenseCategories}
+            organization={organization}
+            userRole={userRole}
+            isMigrationLocked={isMigrationLocked}
+            onSaveBusinessDetails={onSaveBusinessDetails}
+            onSavePharmacySettings={(updates, auditTitle, auditDetail) => {
+              if (!mutate) return;
+              mutate(
+                (prev) => ({
+                  ...prev,
+                  expenseCategories:
+                    updates.expenseCategories ?? prev.expenseCategories,
+                  settings: {
+                    ...prev.settings,
+                    ...(updates.pharmacyTaxRatePercent !== undefined
+                      ? { pharmacyTaxRatePercent: updates.pharmacyTaxRatePercent }
+                      : {}),
+                    ...(updates.pharmacyLicenseNo !== undefined
+                      ? { pharmacyLicenseNo: updates.pharmacyLicenseNo }
+                      : {}),
+                    ...(updates.pharmacyReceiptFooter !== undefined
+                      ? { pharmacyReceiptFooter: updates.pharmacyReceiptFooter }
+                      : {}),
+                    ...(updates.pharmacyCategories !== undefined
+                      ? { pharmacyCategories: updates.pharmacyCategories }
+                      : {}),
+                  },
+                }),
+                auditTitle,
+                auditDetail,
+              );
+            }}
+            showToast={showToast}
+          />
+        </SectionBoundary>
+      )}
+
+      {receiptSale && (
+        <PharmacyReceiptModal
+          sale={receiptSale}
+          businessDetails={data?.businessDetails}
+          councilLicenseNo={councilLicenseNo}
+          receiptFooter={receiptFooter}
+          onClose={() => setReceiptSale(null)}
+        />
+      )}
+    </div>
+  );
+}

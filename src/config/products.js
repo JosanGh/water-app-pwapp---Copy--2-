@@ -13,6 +13,7 @@ export const PRODUCTS = {
   },
   pharmacy: {
     id: "pharmacy",
+    name: "Pharmacy & Dispensary",
     label: "Pharmacy & Dispensary",
     navItems: [
       { id: "pharmacy:pos", label: "Dispensary & POS", roles: ["owner", "manager", "cashier"] },

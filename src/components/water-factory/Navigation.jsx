@@ -16,6 +16,7 @@ import {
   FileText,
   ClipboardList,
   ShoppingCart,
+  Pill,
   Package,
   Receipt,
   BarChart3,
@@ -87,6 +88,22 @@ const SUPERMARKET_NAV_ITEMS = [
   },
 ];
 
+const PHARMACY_NAV_ITEMS = [
+  ...(PRODUCTS.pharmacy.navItems || []),
+  {
+    id: "audit",
+    label: "Audit Trail",
+    icon: ShieldCheck,
+    roles: ["owner"],
+  },
+  {
+    id: "terms",
+    label: "Terms & Policy",
+    icon: FileText,
+    roles: ["owner", "manager", "cashier", "driver"],
+  },
+];
+
 const ELECTRICAL_NAV_ITEMS = [
   {
     id: "electrical-shop",
@@ -128,6 +145,11 @@ export const Sidebar = memo(function Sidebar({
         item.roles.includes(normalizedRole),
       );
     }
+    if (productId === PRODUCTS.pharmacy.id) {
+      return PHARMACY_NAV_ITEMS.filter((item) =>
+        item.roles.includes(normalizedRole),
+      );
+    }
     if (productId === PRODUCTS.electricalShop.id) {
       return ELECTRICAL_NAV_ITEMS.filter((item) =>
         item.roles.includes(normalizedRole),
@@ -141,9 +163,11 @@ export const Sidebar = memo(function Sidebar({
   const BrandIcon =
     productId === PRODUCTS.supermarket.id
       ? ShoppingCart
-      : productId === PRODUCTS.electricalShop.id
-        ? Zap
-        : Droplets;
+      : productId === PRODUCTS.pharmacy.id
+          ? Pill
+          : productId === PRODUCTS.electricalShop.id
+            ? Zap
+            : Droplets;
 
   return (
     <>

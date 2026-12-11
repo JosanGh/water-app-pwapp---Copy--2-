@@ -114,6 +114,11 @@ const SupermarketDashboard = lazy(() =>
     default: module.SupermarketDashboard,
   })),
 );
+const PharmacyDashboard = lazy(() =>
+  import("./components/pharmacy/dashboard").then((module) => ({
+    default: module.PharmacyDashboard,
+  })),
+);
 const SubscriptionAdminPortal = lazy(() =>
   import("./components/admin/SubscriptionAdminPortal").then((module) => ({
     default: module.SubscriptionAdminPortal,
@@ -523,6 +528,21 @@ export default function App() {
       }
       return;
     }
+    if (organization.productId === PRODUCTS.pharmacy.id) {
+      const allowedPharmacyPages = [
+        "pharmacy:pos",
+        ...(session.role === "owner" || session.role === "manager"
+          ? ["pharmacy:inventory", "pharmacy:clinical"]
+          : []),
+        "pharmacy:cashbook",
+        ...(session.role === "owner" ? ["pharmacy:settings", "audit"] : []),
+        "terms",
+      ];
+      if (!allowedPharmacyPages.includes(page)) {
+        handlePageChange("pharmacy:pos");
+      }
+      return;
+    }
     if (organization.productId === PRODUCTS.electricalShop.id) {
       const allowedElectricalPages = [
         PRODUCTS.electricalShop.id,
@@ -537,6 +557,8 @@ export default function App() {
     if (
       isProductPage(page) ||
       page.startsWith("supermarket:") ||
+      page.startsWith("pharmacy:") ||
+      page.startsWith("electricalShop:") ||
       !hasPermission(session.role, page)
     ) {
       const landingPage = getRoleMeta(session.role).defaultLandingPage;
@@ -1620,6 +1642,19 @@ export default function App() {
                       syncStatus={syncStatus}
                       activeSection={activePage.replace("supermarket:", "")}
                       onSectionChange={(sec) => handlePageChange(`supermarket:${sec}`)}
+                      onSaveBusinessDetails={handleSaveBusinessDetails}
+                      showToast={showToast}
+                    />
+                  )}
+                  {organization.productId === PRODUCTS.pharmacy.id &&
+                  activePage.startsWith("pharmacy:") && (
+                    <PharmacyDashboard
+                      data={data}
+                      mutate={mutate}
+                      session={session}
+                      organization={organization}
+                      syncStatus={syncStatus}
+                      activeSection={activePage.replace("pharmacy:", "")}
                       onSaveBusinessDetails={handleSaveBusinessDetails}
                       showToast={showToast}
                     />
