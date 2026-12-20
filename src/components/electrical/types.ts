@@ -7,7 +7,13 @@ export type ElectricalPaymentMethod =
 
 export type ElectricalQuoteStatus = "open" | "converted" | "cancelled" | "voided";
 export type ElectricalSettlementMethod = "cash" | "momo" | "bank";
-export type ElectricalTabId = "pos" | "inventory" | "cashbook" | "settings";
+export type ElectricalTabId =
+  | "pos"
+  | "inventory"
+  | "quotes"
+  | "sales"
+  | "cashbook"
+  | "settings";
 
 export interface ElectricalProduct {
   id: string;

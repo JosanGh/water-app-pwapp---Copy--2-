@@ -7,6 +7,7 @@ export function RedeemTokenModal({
   isOpen,
   onClose,
   organizationId,
+  schoolCategoryLabel = "",
   supabase,
   showToast,
   onSuccess,
@@ -98,8 +99,8 @@ export function RedeemTokenModal({
             Activate Workspace Subscription
           </h2>
           <p className="text-xs text-[#5B6B68] dark:text-gray-400">
-            Enter your manual activation token below to unlock your ERP
-            workspace.
+            Enter your activation token to unlock this workspace
+            {schoolCategoryLabel ? ` for ${schoolCategoryLabel} only` : ""}.
           </p>
         </div>
 

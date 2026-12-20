@@ -1,10 +1,18 @@
 import {
   syncToSupabase,
   fetchFromSupabase,
-  applySyncedMetadata,
+  verifyOrganizationRecordChanges,
 } from "./supabaseClient.js";
 import { getProduct } from "../config/products";
-import { idbGet, idbSet, idbDelete } from "./indexedDb.js";
+import {
+  idbGet,
+  idbSet,
+  idbDelete,
+  idbQueueDelete,
+  idbQueueSet,
+} from "./indexedDb.js";
+import { createDefaultSchoolState } from "../components/school/engine.ts";
+import { createDefaultChurchState } from "../components/church/engine.ts";
 
 export const DEFAULT_EXPENSE_CATEGORIES = [
   "Utilities & Fuel",
@@ -183,7 +191,7 @@ export async function getOfflineAccessProfile() {
   const organization = await getCachedOrganizationContext(userId);
   const vault = await readMigratedJson(`${OFFLINE_VAULT_KEY}:${userId}`);
   return organization && vault?.version === 1
-    ? { userId, organization, pending: Boolean(vault.pending) }
+    ? { userId, organization, pending: Boolean(vault.pending), reconciliationPending: Boolean(vault.reconciliationPending), }
     : null;
 }
 
@@ -223,6 +231,8 @@ export async function enableOfflineAccess(
     salt: base64FromBytes(salt),
     verifier,
     ...encrypted,
+    pending: false,
+    reconciliationPending: false,
   });
   removeLegacyLocalStorage(vaultKey);
   await cacheOrganizationContext(userId, organization);
@@ -273,12 +283,17 @@ export async function unlockOfflineAccess(pin) {
       revision: Number(snapshot.revision) || 0,
       pending: Boolean(vault.pending),
       key,
+      reconciliationPending: Boolean(vault.reconciliationPending),
+      reconciliationData: snapshot.reconciliationData
+        ? normalizeData(snapshot.reconciliationData)
+        : null,
     };
   } catch (error) {
     if (error instanceof SyntaxError) throw error;
     throw new Error("Could not decrypt offline data. Check the PIN and try again.");
   }
 }
+
 
 export async function updateOfflineSnapshot(
   userId,
@@ -288,10 +303,16 @@ export async function updateOfflineSnapshot(
   key,
   pending = true,
   cloudData = null,
+  reconciliationPending = false,
+  reconciliationData = null,
 ) {
   const vaultStorageKey = `${OFFLINE_VAULT_KEY}:${userId}`;
   const vault = await readMigratedJson(vaultStorageKey);
-  if (!vault || !key) throw new Error("Offline access is not unlocked.");
+
+  if (!vault || !key) {
+    throw new Error("Offline access is not unlocked.");
+  }
+
   const encrypted = await encryptOfflineSnapshot(
     {
       userId,
@@ -299,12 +320,23 @@ export async function updateOfflineSnapshot(
       data: normalizeData(data),
       cloudData: cloudData ? normalizeData(cloudData) : null,
       revision,
+      reconciliationData: reconciliationData
+        ? normalizeData(reconciliationData)
+        : null,
     },
     key,
   );
-  await idbSet(vaultStorageKey, { ...vault, ...encrypted, pending });
+
+  await idbSet(vaultStorageKey, {
+    ...vault,
+    ...encrypted,
+    pending: Boolean(pending),
+    reconciliationPending: Boolean(reconciliationPending),
+  });
+
   removeLegacyLocalStorage(vaultStorageKey);
 }
+
 
 export async function clearOfflineAccess(userId) {
   if (!userId) return;
@@ -320,7 +352,14 @@ export async function clearOfflineAccess(userId) {
 
 export async function clearTenantCache(organizationId) {
   const key = getTenantStorageKey(organizationId);
+  const cache = await readTenantCache(key);
+
+  if (cache?.reconciliationPending) {
+    return;
+  }
+
   await idbDelete(key);
+  await idbQueueDelete(`tenant:${organizationId}`);
   removeLegacyLocalStorage(key);
 }
 
@@ -338,14 +377,20 @@ export async function getCachedOrganizationContext(userId) {
   const organization = await readMigratedJson(`${TENANT_CONTEXT_KEY}:${userId}`);
   if (!organization) return null;
 
-  const validRoles = ["owner", "manager", "cashier", "driver"];
+  const validRoles = ["owner", "manager", "cashier", "driver", "teacher", "student", "general_overseer", "branch_pastor",
+    "ministry_leader", "church_secretary", "financial_officer", "member" ];
+  const schoolCategories = getProduct("school")?.categories || [];
   if (
     organization?.userId !== userId ||
     typeof organization.id !== "string" ||
     typeof organization.name !== "string" ||
     !getProduct(organization.productId) ||
     typeof organization.userName !== "string" ||
-    !validRoles.includes(organization.role)
+    !validRoles.includes(organization.role) ||
+    (organization.schoolLevelCategory != null &&
+      !schoolCategories.some(
+        (category) => category.id === organization.schoolLevelCategory,
+      ))
   ) {
     throw new Error("The saved company session is invalid. Connect online to sign in again.");
   }
@@ -439,8 +484,83 @@ export const emptyData = {
     lowStockBagQty: 200,
     lowStockFinishedBags: 500,
   },
+  school: createDefaultSchoolState(),
   auditLog: [],
+  church: createDefaultChurchState(),
 };
+
+function normalizeChurchState(church) {
+  const defaults = createDefaultChurchState();
+  const source = church && typeof church === "object" ? church : {};
+
+  return {
+    ...defaults,
+    ...source,
+
+    settings: {
+      ...defaults.settings,
+      ...(source.settings || {}),
+    },
+
+    members: dedupeArray(source.members),
+    registrations: dedupeArray(source.registrations),
+    transfers: dedupeArray(source.transfers),
+
+    branches: dedupeArray(source.branches),
+    ministries: dedupeArray(source.ministries),
+    leaders: dedupeArray(source.leaders),
+
+    soulsWon: dedupeArray(source.soulsWon),
+    followUps: dedupeArray(source.followUps),
+
+    attendance: dedupeArray(source.attendance),
+    activities: dedupeArray(source.activities),
+    specialEvents: dedupeArray(source.specialEvents),
+
+    reports: {
+      ...defaults.reports,
+      ...(source.reports || {}),
+      statistical: dedupeArray(source.reports?.statistical),
+      comprehensive: dedupeArray(source.reports?.comprehensive),
+      archives: dedupeArray(source.reports?.archives),
+    },
+
+    finance: {
+      ...defaults.finance,
+      ...(source.finance || {}),
+      income: dedupeArray(source.finance?.income),
+      expenses: dedupeArray(source.finance?.expenses),
+    },
+  };
+}
+
+function normalizeSchoolState(school) {
+  const defaults = createDefaultSchoolState();
+  const source = school && typeof school === "object" ? school : {};
+
+  return {
+    ...defaults,
+    ...source,
+    settings: {
+      ...defaults.settings,
+      ...(source.settings || {}),
+    },
+    terms: dedupeArray(source.terms),
+    classes: dedupeArray(source.classes),
+    subjects: dedupeArray(source.subjects),
+    timetable: dedupeArray(source.timetable),
+    guardians: dedupeArray(source.guardians),
+    students: dedupeArray(source.students),
+    attendanceSessions: dedupeArray(source.attendanceSessions),
+    scores: dedupeArray(source.scores),
+    reportRemarks: dedupeArray(source.reportRemarks, "id"),
+    feeStructures: dedupeArray(source.feeStructures),
+    feePayments: dedupeArray(source.feePayments),
+    expenses: dedupeArray(source.expenses),
+    staff: dedupeArray(source.staff),
+    payrollEntries: dedupeArray(source.payrollEntries),
+  };
+}
 
 export function normalizeData(data = {}) {
   return {
@@ -455,6 +575,7 @@ export function normalizeData(data = {}) {
       ? { ...data.machineRecordMetadata }
       : undefined,
     settings: { ...emptyData.settings, ...(data?.settings || {}) },
+    school: normalizeSchoolState(data?.school),
     businessDetails: {
       ...emptyData.businessDetails,
       ...(data?.businessDetails || {}),
@@ -480,7 +601,26 @@ export function normalizeData(data = {}) {
     adminbankDeposits: dedupeArray(data?.adminbankDeposits),
     notifications: dedupeArray(data?.notifications),
     auditLog: dedupeArray(data?.auditLog),
+    church: normalizeChurchState(data?.church),
   };
+}
+
+function stableSerialize(value) {
+  if (Array.isArray(value)) {
+    return `[${value.map(stableSerialize).join(",")}]`;
+  }
+
+  if (value && typeof value === "object") {
+    return `{${Object.keys(value)
+      .sort()
+      .map(
+        (key) =>
+          `${JSON.stringify(key)}:${stableSerialize(value[key])}`,
+      )
+      .join(",")}}`;
+  }
+
+  return JSON.stringify(value);
 }
 
 function getTenantStorageKey(organizationId) {
@@ -501,9 +641,17 @@ async function getTenantCache(organizationId) {
   };
 }
 
-export async function hasPendingTenantCache(organizationId) {
+export async function hasPendingTenantCache(
+  organizationId,
+  expectedData = undefined,
+) {
   const cache = await getTenantCache(organizationId);
-  return Boolean(cache?.pending);
+  if (!cache?.pending) return false;
+  return (
+    expectedData === undefined ||
+    stableSerialize(normalizeData(cache.data)) ===
+      stableSerialize(normalizeData(expectedData))
+  );
 }
 
 export async function downloadPendingTenantCache(organizationId) {
@@ -553,17 +701,23 @@ async function readTenantCache(storageKey) {
           : parsed.pending
             ? null
             : normalizeData(parsed.data),
+        reconciliationPending: Boolean(parsed.reconciliationPending),
+        reconciliationData: parsed.reconciliationData
+          ? normalizeData(parsed.reconciliationData)
+          : null,
       };
     }
     return {
       data: normalizeData(parsed),
+      reconciliationPending: false,
+      reconciliationData: null,
       revision: 0,
       pending: true,
       cloudData: null,
     };
   } catch (error) {
     console.error("Error reading this company's IndexedDB data:", error);
-    return null;
+    throw error;
   }
 }
 
@@ -573,6 +727,8 @@ async function writeTenantCache(
   revision,
   pending,
   cloudData = data,
+  reconciliationPending = false,
+  reconciliationData = null
 ) {
   await idbSet(storageKey, {
     cacheVersion: 1,
@@ -580,106 +736,396 @@ async function writeTenantCache(
     revision,
     pending,
     cloudData: cloudData ? normalizeData(cloudData) : null,
+    reconciliationPending: Boolean(reconciliationPending),
+    reconciliationData: reconciliationData
+      ? normalizeData(reconciliationData)
+      : null,
   });
   removeLegacyLocalStorage(storageKey);
 }
 
-export async function loadData(organization) {
-  const tenantStorageKey = getTenantStorageKey(organization?.id);
-  const localCache = await readTenantCache(tenantStorageKey);
+async function recoverInterruptedTenantSync(
+  syncResult,
+  previousData,
+  submittedData,
+  organization,
+) {
+  if (!syncResult.outcomeUnknown && !syncResult.conflict) return syncResult;
 
-  if (navigator.onLine) {
-    const remoteResult = await fetchFromSupabase(organization);
-    if (remoteResult.success) {
-      if (remoteResult.migrationRequired) {
-        return {
-          data: localCache?.data || normalizeData(remoteResult.data),
-          revision: localCache?.revision || remoteResult.revision,
-          syncStatus: "migration_required",
-          cloudData: null,
-        };
-      }
-      if (localCache?.pending) {
-        if (localCache.cloudData?.tenantRecordBaselineVersion !== 1) {
-          return {
-            data: localCache.data,
-            revision: localCache.revision,
-            syncStatus: "legacy_conflict",
-            cloudData: remoteResult.data,
-          };
-        }
-        const syncResult = await syncToSupabase(
-          localCache.data,
-          organization,
-          localCache.revision,
-          localCache.cloudData,
-        );
-        if (!syncResult.success) {
-          return {
-            data: localCache.data,
-            revision: localCache.revision,
-            syncStatus: syncResult.conflict ? "conflict" : "pending",
-            cloudData: localCache.cloudData,
-          };
-        }
-        const refreshed = await fetchFromSupabase(organization);
-        const syncedData = refreshed.success
-        ? normalizeData(refreshed.data)
-        : applySyncedMetadata(localCache.data, syncResult.updatedMeta);
-        await writeTenantCache(
-          tenantStorageKey,
-          syncedData,
-          syncResult.revision,
-          false,
-          syncedData,
-        );
-        return {
-          data: syncedData,
-          revision: syncResult.revision,
-          syncStatus: "synced",
-          cloudData: syncedData,
-        };
-      }
-      if (localCache && !remoteResult.data) {
-        return {
+  try {
+    const latestCloud = await fetchFromSupabase(organization);
+    if (
+      latestCloud.success &&
+      latestCloud.data &&
+      verifyOrganizationRecordChanges(
+        previousData,
+        submittedData,
+        latestCloud.data,
+        {
+          isOwner: organization.role === "owner",
+          productId: organization.productId,
+        },
+      )
+    ) {
+      return {
+        ...syncResult,
+        success: true,
+        writeAccepted: true,
+        reconciled: true,
+        reconciliationPending: false,
+        revision: latestCloud.revision,
+        syncedData: latestCloud.data,
+        updatedMeta: null,
+        recoveredAfterInterruptedSync: true,
+      };
+    }
+  } catch (error) {
+    console.warn("Could not verify an interrupted tenant sync yet:", error);
+  }
+
+  return syncResult;
+}
+
+
+async function reconcileOfflineVault(
+  tenantStorageKey,
+  localCache,
+  offlineSnapshot,
+) {
+  if (!offlineSnapshot?.reconciliationPending) return { localCache };
+  const vaultBaseline = offlineSnapshot.cloudData;
+  const vaultAcceptedData = offlineSnapshot.reconciliationData;
+
+  if (
+    vaultBaseline?.tenantRecordBaselineVersion !== 1 ||
+    !vaultAcceptedData
+  ) {
+    return {
+      result: {
+        data: localCache?.data || offlineSnapshot.data,
+        revision: localCache?.revision ?? offlineSnapshot.revision ?? 0,
+        syncStatus: "conflict",
+        cloudData: vaultBaseline || null,
+      },
+    };
+  }
+
+  if (localCache?.reconciliationPending) {
+    const sameBaseline =
+      stableSerialize(localCache.cloudData) ===
+      stableSerialize(vaultBaseline);
+    const sameAcceptedData =
+      stableSerialize(localCache.reconciliationData) ===
+      stableSerialize(vaultAcceptedData);
+
+    if (!sameBaseline || !sameAcceptedData) {
+      return {
+        result: {
           data: localCache.data,
           revision: localCache.revision,
           syncStatus: "conflict",
           cloudData: localCache.cloudData,
-        };
-      }
-      if (remoteResult.data) {
-        const remoteData = normalizeData(remoteResult.data);
-        await writeTenantCache(
-          tenantStorageKey,
-          remoteData,
-          remoteResult.revision,
-          false,
-          remoteData,
-        );
-        return {
-          data: remoteData,
-          revision: remoteResult.revision,
-          syncStatus: "synced",
-          cloudData: remoteData,
-        };
-      }
-      const freshEmpty = normalizeData(emptyData);
-      return {
-        data: freshEmpty,
-        revision: remoteResult.revision,
-        syncStatus: "synced",
-        cloudData: normalizeData(emptyData),
+        },
       };
     }
+  } else {
+    await writeTenantCache(
+      tenantStorageKey,
+      localCache?.data || offlineSnapshot.data,
+      localCache?.revision ?? offlineSnapshot.revision ?? 0,
+      true,
+      vaultBaseline,
+      true,
+      vaultAcceptedData,
+    );
+
+    return { localCache: await readTenantCache(tenantStorageKey) };
   }
 
-  if (localCache) {
+  return { localCache };
+}
+
+function createConflictResult(localCache, cloudData) {
+  return {
+    data: localCache.data,
+    revision: localCache.revision,
+    syncStatus: "conflict",
+    cloudData,
+  };
+}
+
+function createSyncedResult(data, revision) {
+  return {
+    data,
+    revision,
+    syncStatus: "synced",
+    cloudData: data,
+  };
+}
+
+async function applyRemoteTenantData(
+  organization,
+  localCache,
+  remoteResult,
+  tenantStorageKey,
+  offlineKey,
+) {
+  if (remoteResult.migrationRequired) {
+    return {
+      data: localCache?.data || normalizeData(remoteResult.data),
+      revision: localCache?.revision || remoteResult.revision,
+      syncStatus: "migration_required",
+      cloudData: null,
+    };
+  }
+
+  if (localCache?.reconciliationPending) {
+    if (
+      localCache.cloudData?.tenantRecordBaselineVersion !== 1 ||
+      !localCache.reconciliationData ||
+      !remoteResult.data
+    ) {
+      return createConflictResult(localCache, remoteResult.data);
+    }
+
+    const reconciliationVerified = verifyOrganizationRecordChanges(
+      localCache.cloudData,
+      localCache.reconciliationData,
+      remoteResult.data,
+      {
+        isOwner: organization.role === "owner",
+        productId: organization.productId,
+      },
+    );
+
+    if (!reconciliationVerified) {
+      return createConflictResult(localCache, remoteResult.data);
+    }
+
+    const currentLocalData = normalizeData(localCache.data);
+    const acceptedData = normalizeData(localCache.reconciliationData);
+    if (
+      stableSerialize(currentLocalData) !==
+      stableSerialize(acceptedData)
+    ) {
+      return createConflictResult(localCache, remoteResult.data);
+    }
+
+    const reconciledData = normalizeData(remoteResult.data);
+    if (offlineKey) {
+      try {
+        await updateOfflineSnapshot(
+          organization.userId,
+          organization,
+          reconciledData,
+          remoteResult.revision,
+          offlineKey,
+          false,
+          reconciledData,
+          false,
+          null,
+        );
+      } catch (error) {
+        console.error(
+          "Could not reconcile the encrypted offline vault:",
+          error,
+        );
+        return createConflictResult(localCache, remoteResult.data);
+      }
+    }
+
+    await writeTenantCache(
+      tenantStorageKey,
+      reconciledData,
+      remoteResult.revision,
+      false,
+      reconciledData,
+      false,
+      null,
+    );
+    return createSyncedResult(reconciledData, remoteResult.revision);
+  }
+
+  if (localCache?.pending) {
+    return syncPendingTenantCache(
+      organization,
+      localCache,
+      remoteResult,
+      tenantStorageKey,
+      offlineKey,
+    );
+  }
+
+  if (localCache && !remoteResult.data) {
+    return createConflictResult(localCache, localCache.cloudData);
+  }
+
+  if (remoteResult.data) {
+    const remoteData = normalizeData(remoteResult.data);
+    await writeTenantCache(
+      tenantStorageKey,
+      remoteData,
+      remoteResult.revision,
+      false,
+      remoteData,
+    );
+    await idbQueueDelete(`tenant:${organization.id}`);
+    return createSyncedResult(remoteData, remoteResult.revision);
+  }
+
+  const freshEmpty = normalizeData(emptyData);
+  return createSyncedResult(freshEmpty, remoteResult.revision);
+}
+
+async function syncPendingTenantCache(
+  organization,
+  localCache,
+  remoteResult,
+  tenantStorageKey,
+  offlineKey,
+) {
+  await idbQueueSet({
+    id: `tenant:${organization.id}`,
+    organizationId: organization.id,
+    productId: organization.productId,
+    data: localCache.data,
+    revision: localCache.revision,
+    cloudData: localCache.cloudData,
+    updatedAt: new Date().toISOString(),
+  });
+
+  if (localCache.cloudData?.tenantRecordBaselineVersion !== 1) {
     return {
       data: localCache.data,
       revision: localCache.revision,
-      syncStatus: localCache.pending ? "pending" : "offline",
+      syncStatus: "legacy_conflict",
+      cloudData: remoteResult.data,
+    };
+  }
+
+  const syncResult = await recoverInterruptedTenantSync(
+    await syncToSupabase(
+      localCache.data,
+      organization,
+      localCache.revision,
+      localCache.cloudData,
+    ),
+    localCache.cloudData,
+    localCache.data,
+    organization,
+  );
+
+  if (syncResult.success !== true || syncResult.reconciled !== true) {
+    const acceptedButUnreconciled = Boolean(
+      syncResult.writeAccepted && syncResult.reconciled !== true,
+    );
+
+    if (acceptedButUnreconciled) {
+      try {
+        await writeTenantCache(
+          tenantStorageKey,
+          localCache.data,
+          localCache.revision,
+          true,
+          localCache.cloudData,
+          true,
+          localCache.data,
+        );
+
+        if (offlineKey) {
+          await updateOfflineSnapshot(
+            organization.userId,
+            organization,
+            localCache.data,
+            localCache.revision,
+            offlineKey,
+            true,
+            localCache.cloudData,
+            true,
+            localCache.data,
+          );
+        }
+      } catch (error) {
+        console.error(
+          "Could not preserve accepted-write recovery information:",
+          error,
+        );
+      }
+    }
+
+    return {
+      data: localCache.data,
+      revision: localCache.revision,
+      syncStatus:
+        acceptedButUnreconciled || syncResult.conflict
+          ? "conflict"
+          : "pending",
       cloudData: localCache.cloudData,
+    };
+  }
+
+  const refreshed = await fetchFromSupabase(organization);
+  const syncedData = syncResult.syncedData
+    ? normalizeData(syncResult.syncedData)
+    : refreshed.success && refreshed.data
+      ? normalizeData(refreshed.data)
+      : null;
+
+  if (!syncedData) {
+    return createConflictResult(localCache, localCache.cloudData);
+  }
+
+  await writeTenantCache(
+    tenantStorageKey,
+    syncedData,
+    syncResult.revision,
+    false,
+    syncedData,
+  );
+  await idbQueueDelete(`tenant:${organization.id}`);
+
+  return createSyncedResult(syncedData, syncResult.revision);
+}
+
+export async function loadData(
+  organization,
+  offlineKey = null,
+  offlineSnapshot = null,
+) {
+  const tenantStorageKey = getTenantStorageKey(organization?.id);
+  const localCache = await readTenantCache(tenantStorageKey);
+
+  const vaultReconciliation = await reconcileOfflineVault(
+    tenantStorageKey,
+    localCache,
+    offlineSnapshot,
+  );
+  if (vaultReconciliation.result) return vaultReconciliation.result;
+
+  const currentCache = vaultReconciliation.localCache;
+  if (navigator.onLine) {
+    const remoteResult = await fetchFromSupabase(organization);
+    if (remoteResult.success) {
+      return applyRemoteTenantData(
+        organization,
+        currentCache,
+        remoteResult,
+        tenantStorageKey,
+        offlineKey,
+      );
+    }
+  }
+
+  if (currentCache) {
+    return {
+      data: currentCache.data,
+      revision: currentCache.revision,
+      syncStatus: currentCache.reconciliationPending
+        ? "conflict"
+        : currentCache.pending
+          ? "pending"
+          : "offline",
+      cloudData: currentCache.cloudData,
     };
   }
 
@@ -691,9 +1137,19 @@ export async function loadData(organization) {
   };
 }
 
-export async function refreshData(organization) {
+export async function refreshData(
+  organization,
+  { allowReplacePendingLocal = false, offlineKey = null } = {},
+) {
+  const tenantStorageKey = getTenantStorageKey(organization?.id);
+  const localCache = await readTenantCache(tenantStorageKey);
+
   const result = await fetchFromSupabase(organization);
-  if (!result.success) return { success: false, error: result.error };
+
+  if (!result.success) {
+    return { success: false, error: result.error };
+  }
+
   if (result.migrationRequired) {
     return {
       success: false,
@@ -702,23 +1158,73 @@ export async function refreshData(organization) {
       ),
     };
   }
-  if (!result.data) {
+
+  // Only an explicit, backed-up replacement may discard pending local data.
+  if (
+    localCache?.reconciliationPending ||
+    (localCache?.pending && !allowReplacePendingLocal)
+  ) {
     return {
-      success: true,
-      data: normalizeData(emptyData),
-      revision: result.revision,
-      cloudData: normalizeData(emptyData),
+      success: false,
+      conflict: true,
+      reconciliationPending: Boolean(
+        localCache.reconciliationPending,
+      ),
+      error: new Error(
+        localCache.reconciliationPending
+          ? "A previously accepted cloud write still requires reconciliation. Resolve it before refreshing."
+          : "This device has pending local changes. Synchronize or resolve them before refreshing.",
+      ),
+      data: localCache.data,
+      revision: localCache.revision,
+      cloudData: result.data ? normalizeData(result.data) : null,
     };
   }
 
-  const normalized = normalizeData(result.data);
+  // Do not replace an existing local snapshot with an empty remote
+  // result. This may indicate missing or unexpectedly deleted records.
+  if (localCache && !result.data) {
+    return {
+      success: false,
+      conflict: true,
+      error: new Error(
+        "The cloud returned no company data while a local snapshot exists. Refresh was stopped to protect local data.",
+      ),
+      data: localCache.data,
+      revision: localCache.revision,
+      cloudData: null,
+    };
+  }
+
+  const normalized = result.data
+    ? normalizeData(result.data)
+    : normalizeData(emptyData);
+
+  if (offlineKey) {
+    await updateOfflineSnapshot(
+      organization.userId,
+      organization,
+      normalized,
+      result.revision,
+      offlineKey,
+      false,
+      normalized,
+      false,
+      null,
+    );
+  }
+
   await writeTenantCache(
-    getTenantStorageKey(organization.id),
+    tenantStorageKey,
     normalized,
     result.revision,
     false,
     normalized,
+    false,
+    null,
   );
+  await idbQueueDelete(`tenant:${organization.id}`);
+
   return {
     success: true,
     data: normalized,
@@ -736,10 +1242,22 @@ export async function saveData(
   const tenantStorageKey = getTenantStorageKey(organization?.id);
   const normalized = normalizeData(data);
   const localCache = await readTenantCache(tenantStorageKey);
+
   const cloudBaseline =
     localCache?.cloudData ??
     (!localCache?.pending ? localCache?.data : null) ??
     cloudData;
+
+  const existingReconciliationPending = Boolean(
+    localCache?.reconciliationPending,
+  );
+
+  // Preserve the original accepted snapshot when a previous write
+  // is still awaiting reconciliation.
+  const reconciliationData = existingReconciliationPending
+    ? localCache.reconciliationData
+    : null;
+
   let localSuccess = false;
   let localError = null;
 
@@ -753,61 +1271,226 @@ export async function saveData(
         offlineKey,
         true,
         cloudBaseline,
+        existingReconciliationPending,
+        reconciliationData,
       );
-      if (localOnly) {
-        await clearTenantCache(organization.id);
-      } else {
-        await writeTenantCache(
-          tenantStorageKey,
-          normalized,
-          expectedRevision,
-          true,
-          cloudBaseline,
-        );
-      }
-    } else {
+    }
+
+    // Never clear or replace a cache containing unresolved reconciliation.
+    if (existingReconciliationPending || !localOnly) {
       await writeTenantCache(
         tenantStorageKey,
         normalized,
         expectedRevision,
         true,
         cloudBaseline,
+        existingReconciliationPending,
+        reconciliationData,
       );
+    } else {
+      await clearTenantCache(organization.id);
     }
+
+    if (!localOnly) {
+      await idbQueueSet({
+        id: `tenant:${organization.id}`,
+        organizationId: organization.id,
+        productId: organization.productId,
+        data: normalized,
+        revision: expectedRevision,
+        cloudData: cloudBaseline,
+        updatedAt: new Date().toISOString(),
+      });
+    }
+
     localSuccess = true;
   } catch (e) {
     localError = e;
     console.error("IndexedDB write failed:", e);
   }
 
-  let syncResult = { success: false, reason: "local_only" };
+  let syncResult = {
+    success: false,
+    writeAccepted: false,
+    reconciled: false,
+    reason: "local_only",
+  };
+
   let syncedData = normalized;
-  if (localSuccess && navigator.onLine && !localOnly) {
+  let revision = expectedRevision;
+
+  // An earlier accepted write must be resolved by loadData() before
+  // another cloud write is allowed.
+  if (localSuccess && existingReconciliationPending) {
+    syncResult = {
+      success: false,
+      writeAccepted: true,
+      reconciled: false,
+      reconciliationPending: true,
+      conflict: true,
+      reason: "previous_reconciliation_pending",
+    };
+  } else if (localSuccess && navigator.onLine && !localOnly) {
     syncResult = await syncToSupabase(
       normalized,
       organization,
       expectedRevision,
       cloudBaseline,
     );
-    if (syncResult.success) {
-      syncedData = applySyncedMetadata(normalized, syncResult.updatedMeta);
-      await writeTenantCache(
-        tenantStorageKey,
-        syncedData,
-        syncResult.revision,
-        false,
-        syncedData,
+
+    syncResult = await recoverInterruptedTenantSync(
+      syncResult,
+      cloudBaseline,
+      normalized,
+      organization,
+    );
+
+    if (syncResult.success && syncResult.reconciled === true) {
+      if (!syncResult.syncedData) {
+        syncResult = {
+          ...syncResult,
+          success: false,
+          reconciled: false,
+          reconciliationPending: true,
+          reason: "authoritative_reconciliation_data_missing",
+        };
+      } else {
+        syncedData = normalizeData(syncResult.syncedData);
+        revision = syncResult.revision ?? expectedRevision;
+
+        try {
+          await writeTenantCache(
+            tenantStorageKey,
+            syncedData,
+            revision,
+            false,
+            syncedData,
+            false,
+            null,
+          );
+
+          if (offlineKey) {
+            await updateOfflineSnapshot(
+              organization.userId,
+              organization,
+              syncedData,
+              revision,
+              offlineKey,
+              false,
+              syncedData,
+              false,
+              null,
+            );
+          }
+          await idbQueueDelete(`tenant:${organization.id}`);
+        } catch (e) {
+          console.error(
+            "Failed to persist reconciled tenant state locally:",
+            e,
+          );
+
+          syncResult = {
+            ...syncResult,
+            success: false,
+            reconciled: false,
+            reconciliationPending: true,
+            reason: "local_reconciliation_persistence_failed",
+            error: e,
+          };
+
+          try {
+            await writeTenantCache(
+              tenantStorageKey,
+              normalized,
+              expectedRevision,
+              true,
+              cloudBaseline,
+              true,
+              normalized,
+            );
+          } catch (recoveryError) {
+            console.error(
+              "Failed to restore pending tenant cache:",
+              recoveryError,
+            );
+          }
+
+          if (offlineKey) {
+            try {
+              await updateOfflineSnapshot(
+                organization.userId,
+                organization,
+                normalized,
+                expectedRevision,
+                offlineKey,
+                true,
+                cloudBaseline,
+                true,
+                normalized,
+              );
+            } catch (recoveryError) {
+              console.error(
+                "Failed to restore pending offline snapshot:",
+                recoveryError,
+              );
+            }
+          }
+
+          syncedData = normalized;
+          revision = expectedRevision;
+        }
+      }
+    } else {
+      // Only mark reconciliation pending when the server explicitly
+      // confirms that it accepted the write.
+      const acceptedButUnreconciled = Boolean(
+        syncResult.writeAccepted &&
+        syncResult.reconciled !== true,
       );
-      if (offlineKey) {
-        await updateOfflineSnapshot(
-          organization.userId,
-          organization,
-          syncedData,
-          syncResult.revision,
-          offlineKey,
-          false,
-          syncedData,
+
+      try {
+        await writeTenantCache(
+          tenantStorageKey,
+          normalized,
+          expectedRevision,
+          true,
+          cloudBaseline,
+          acceptedButUnreconciled,
+          acceptedButUnreconciled ? normalized : null,
         );
+      } catch (e) {
+        console.error(
+          "Failed to preserve pending tenant cache:",
+          e,
+        );
+      }
+
+      if (offlineKey) {
+        try {
+          await updateOfflineSnapshot(
+            organization.userId,
+            organization,
+            normalized,
+            expectedRevision,
+            offlineKey,
+            true,
+            cloudBaseline,
+            acceptedButUnreconciled,
+            acceptedButUnreconciled ? normalized : null,
+          );
+        } catch (e) {
+          console.error(
+            "Failed to preserve pending offline snapshot:",
+            e,
+          );
+        }
+      }
+
+      if (acceptedButUnreconciled) {
+        syncResult = {
+          ...syncResult,
+          reconciliationPending: true,
+        };
       }
     }
   }
@@ -817,6 +1500,6 @@ export async function saveData(
     localError,
     syncResult,
     syncedData,
-    revision: syncResult.success ? syncResult.revision : expectedRevision,
+    revision,
   };
 }

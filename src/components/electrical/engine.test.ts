@@ -1,6 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import type { ElectricalCartItem, ElectricalProduct } from "./types";
+import type { ElectricalCartItem, ElectricalProduct } from "./types.ts";
 import {
   calculateElectricalCartTotals,
   computeWarrantyExpiryISO,
@@ -8,7 +8,7 @@ import {
   normalizeBaseQty,
   restoreElectricalStock,
   validateElectricalStock,
-} from "./engine";
+} from "./engine.ts";
 
 const sampleCable: ElectricalProduct = {
   id: "cable-1",

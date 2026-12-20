@@ -52,6 +52,8 @@ interface Props {
   userRole: string;
   userName: string;
   isMigrationLocked: boolean;
+  activeView?: CashbookSubTab;
+  onViewChange?: (view: CashbookSubTab) => void;
   onSaveQuotes: (nextQuotes: ElectricalQuote[], auditAction: string, detail: string) => void;
   onConvertQuoteToSale: (params: {
     nextQuotes: ElectricalQuote[];
@@ -85,6 +87,8 @@ export function ElectricalQuotesCashbookTab({
   userRole,
   userName,
   isMigrationLocked,
+  activeView,
+  onViewChange,
   onSaveQuotes,
   onConvertQuoteToSale,
   onVoidSale,
@@ -97,7 +101,12 @@ export function ElectricalQuotesCashbookTab({
   const isOwner = userRole === "owner";
   const canManageQuotes = userRole === "owner" || userRole === "manager";
 
-  const [subTab, setSubTab] = useState<CashbookSubTab>("quotes");
+  const [internalSubTab, setInternalSubTab] = useState<CashbookSubTab>("quotes");
+  const subTab = activeView || internalSubTab;
+  const selectSubTab = (view: CashbookSubTab) => {
+    setInternalSubTab(view);
+    onViewChange?.(view);
+  };
 
   // Quotes state
   const [quoteStatusFilter, setQuoteStatusFilter] = useState<"open" | "converted" | "all">("open");
@@ -467,7 +476,7 @@ export function ElectricalQuotesCashbookTab({
         <div className="flex flex-wrap gap-2">
           <button
             type="button"
-            onClick={() => setSubTab("quotes")}
+            onClick={() => selectSubTab("quotes")}
             className={`px-3.5 py-2 rounded-xl text-sm font-semibold border transition ${
               subTab === "quotes"
                 ? "bg-[#0B3B45] text-white border-[#0B3B45]"
@@ -478,7 +487,7 @@ export function ElectricalQuotesCashbookTab({
           </button>
           <button
             type="button"
-            onClick={() => setSubTab("sales")}
+            onClick={() => selectSubTab("sales")}
             className={`px-3.5 py-2 rounded-xl text-sm font-semibold border transition ${
               subTab === "sales"
                 ? "bg-[#0B3B45] text-white border-[#0B3B45]"
@@ -489,7 +498,7 @@ export function ElectricalQuotesCashbookTab({
           </button>
           <button
             type="button"
-            onClick={() => setSubTab("cashbook")}
+            onClick={() => selectSubTab("cashbook")}
             className={`px-3.5 py-2 rounded-xl text-sm font-semibold border transition ${
               subTab === "cashbook"
                 ? "bg-[#0B3B45] text-white border-[#0B3B45]"

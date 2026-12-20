@@ -3,6 +3,9 @@ import {
   Zap,
   Package,
   FileText,
+  ShoppingCart,
+  Receipt,
+  Wallet,
   Settings,
   AlertTriangle,
 } from "lucide-react";
@@ -337,13 +340,15 @@ export function ElectricalShopDashboard({
   };
 
   const visibleTabs: Array<{ id: ElectricalTabId; label: string; icon: typeof Zap }> = [
-    { id: "pos", label: "Counter POS & Cut-Cable", icon: Zap },
+    { id: "pos", label: "Point of Sale", icon: ShoppingCart },
     ...(!isCashierOnly
-      ? [{ id: "inventory" as const, label: "Catalog & Reels", icon: Package }]
+      ? [{ id: "inventory" as const, label: "Inventory & Reels", icon: Package }]
       : []),
-    { id: "cashbook", label: "Quotes, Sales & Cashbook", icon: FileText },
+    { id: "quotes", label: "Proforma Quotes", icon: FileText },
+    { id: "sales", label: "Sales Ledger", icon: Receipt },
+    { id: "cashbook", label: "Credit & Cashbook", icon: Wallet },
     ...(!isCashierOnly
-      ? [{ id: "settings" as const, label: "Shop & Tax Settings", icon: Settings }]
+      ? [{ id: "settings" as const, label: "Shop Settings", icon: Settings }]
       : []),
   ];
 
@@ -361,53 +366,55 @@ export function ElectricalShopDashboard({
         </div>
       )}
 
-      {/* Header + KPI Strip */}
-      <div className="flex flex-wrap items-center justify-between gap-3">
-        <div>
-          <h1 className="font-display font-extrabold text-2xl text-[#0B3B45] dark:text-[#EAF3F1]">
+      <header className="overflow-hidden rounded-3xl bg-gradient-to-br from-[#0B3B45] via-[#12505C] to-[#1C8C9E] p-5 shadow-lg shadow-[#0B3B45]/10 sm:p-6">
+        <div className="mb-5">
+          <p className="mb-1 text-[10px] font-bold uppercase tracking-[0.2em] text-white/65">
+            Electrical workspace
+          </p>
+          <h1 className="font-display text-2xl font-extrabold tracking-tight text-white sm:text-3xl">
             {data?.businessDetails?.name || organization?.name || "Electrical Shop"}
           </h1>
-          <p className="text-xs text-[#5B6B68] dark:text-[#9BB0AE]">
+          <p className="mt-1 text-sm text-white/75">
             Cut-to-length cables, contractor quotes, serial warranty &amp; cashbook
           </p>
         </div>
 
-        <div className="grid grid-cols-2 sm:grid-cols-4 gap-2.5 w-full sm:w-auto">
-          <div className="bg-white dark:bg-[#132025] px-3.5 py-2.5 rounded-xl border border-[#DDE3DA] dark:border-[#24363D]">
-            <p className="text-[10px] font-semibold uppercase text-[#5B6B68]">Today&apos;s Sales</p>
-            <p className="font-mono font-extrabold text-sm text-[#0B3B45] dark:text-[#EAF3F1]">
+        <div className="grid grid-cols-2 gap-2.5 sm:grid-cols-4">
+          <div className="rounded-2xl border border-white/15 bg-white/10 px-3.5 py-3 backdrop-blur-sm">
+            <p className="text-[10px] font-semibold uppercase tracking-wide text-white/65">Today&apos;s Sales</p>
+            <p className="font-mono text-base font-extrabold text-white">
               {fmtGHS(kpis.todayRevenue)}
             </p>
           </div>
           {!isCashierOnly && (
-            <div className="bg-white dark:bg-[#132025] px-3.5 py-2.5 rounded-xl border border-[#DDE3DA] dark:border-[#24363D]">
-              <p className="text-[10px] font-semibold uppercase text-[#5B6B68]">Today&apos;s Profit</p>
-              <p className="font-mono font-extrabold text-sm text-[#2A6E4A]">
+            <div className="rounded-2xl border border-white/15 bg-white/10 px-3.5 py-3 backdrop-blur-sm">
+              <p className="text-[10px] font-semibold uppercase tracking-wide text-white/65">Today&apos;s Profit</p>
+              <p className="font-mono text-base font-extrabold text-white">
                 {fmtGHS(kpis.todayProfit)}
               </p>
             </div>
           )}
-          <div className="bg-white dark:bg-[#132025] px-3.5 py-2.5 rounded-xl border border-[#DDE3DA] dark:border-[#24363D]">
-            <p className="text-[10px] font-semibold uppercase text-[#5B6B68]">Open Quotes</p>
-            <p className="font-mono font-extrabold text-sm text-[#1C8C9E]">
+          <div className="rounded-2xl border border-white/15 bg-white/10 px-3.5 py-3 backdrop-blur-sm">
+            <p className="text-[10px] font-semibold uppercase tracking-wide text-white/65">Open Quotes</p>
+            <p className="font-mono text-base font-extrabold text-white">
               {kpis.openQuotesCount}
             </p>
           </div>
-          <div className="bg-white dark:bg-[#132025] px-3.5 py-2.5 rounded-xl border border-[#DDE3DA] dark:border-[#24363D]">
-            <p className="text-[10px] font-semibold uppercase text-[#5B6B68]">Low Stock SKUs</p>
+          <div className="rounded-2xl border border-white/15 bg-white/10 px-3.5 py-3 backdrop-blur-sm">
+            <p className="text-[10px] font-semibold uppercase tracking-wide text-white/65">Low Stock SKUs</p>
             <p
-              className={`font-mono font-extrabold text-sm ${
-                kpis.lowStockCount + kpis.outOfStockCount > 0 ? "text-[#C4472F]" : "text-[#2A6E4A]"
-              }`}
+              className="font-mono text-base font-extrabold text-white"
             >
               {kpis.lowStockCount + kpis.outOfStockCount}
             </p>
           </div>
         </div>
-      </div>
+      </header>
 
-      {/* Top Sub-Tab Bar */}
-      <div className="flex flex-wrap gap-2 border-b border-[#DDE3DA] dark:border-[#24363D] pb-3">
+      <nav
+        aria-label="Electrical workspace pages"
+        className="flex gap-2 overflow-x-auto rounded-2xl border border-[#DDE3DA] bg-white p-2 shadow-sm dark:border-[#24363D] dark:bg-[#132025]"
+      >
         {visibleTabs.map((t) => {
           const Icon = t.icon;
           const active = currentTab === t.id;
@@ -416,18 +423,19 @@ export function ElectricalShopDashboard({
               key={t.id}
               type="button"
               onClick={() => switchTab(t.id)}
-              className={`flex items-center gap-2 px-3.5 py-2 rounded-xl text-sm font-semibold border transition ${
+              aria-current={active ? "page" : undefined}
+              className={`flex shrink-0 items-center gap-2 rounded-xl border px-3.5 py-2.5 text-sm font-semibold transition-colors focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#1C8C9E] ${
                 active
-                  ? "bg-[#0B3B45] text-white border-[#0B3B45]"
-                  : "bg-white dark:bg-[#132025] text-[#0B3B45] dark:text-[#EAF3F1] border-[#DDE3DA] dark:border-[#24363D]"
+                  ? "border-[#0B3B45] bg-[#0B3B45] text-white shadow-sm dark:border-[#1C8C9E] dark:bg-[#1C8C9E]"
+                  : "border-transparent bg-transparent text-[#5B6B68] hover:border-[#DDE3DA] hover:bg-[#F7F8F5] hover:text-[#0B3B45] dark:text-[#9BB0AE] dark:hover:border-[#24363D] dark:hover:bg-[#0B1417] dark:hover:text-[#EAF3F1]"
               }`}
             >
               <Icon size={15} />
-              <span>{t.label}</span>
+              <span className="whitespace-nowrap">{t.label}</span>
             </button>
           );
         })}
-      </div>
+      </nav>
 
       {/* Isolated Tab Views */}
       {currentTab === "pos" && (
@@ -462,7 +470,9 @@ export function ElectricalShopDashboard({
         </TabBoundary>
       )}
 
-      {currentTab === "cashbook" && (
+      {(currentTab === "quotes" ||
+        currentTab === "sales" ||
+        currentTab === "cashbook") && (
         <TabBoundary key="cashbook" tabName="Quotes & Cashbook">
           <ElectricalQuotesCashbookTab
             products={products}
@@ -477,6 +487,8 @@ export function ElectricalShopDashboard({
             userRole={userRole}
             userName={userName}
             isMigrationLocked={isMigrationLocked}
+            activeView={currentTab}
+            onViewChange={switchTab}
             onSaveQuotes={(nextQuotes, action, detail) => {
               if (!mutate) return;
               mutate(

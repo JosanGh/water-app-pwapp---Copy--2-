@@ -11,33 +11,36 @@ export default defineConfig({
       registerType: 'autoUpdate',
       injectRegister: 'inline',
       workbox: {
-        globPatterns: ['**/*.{css,html,ico,png,svg,woff2}'],
+        globPatterns: ['**/*'],
+        globIgnores: ['manifest.webmanifest'],
+        maximumFileSizeToCacheInBytes: 10 * 1024 * 1024,
+        navigateFallback: '/index.html',
         cleanupOutdatedCaches: true,
-        runtimeCaching: [
-          {
-            urlPattern: ({ request }) => request.destination === 'script',
-            handler: 'CacheFirst',
-            options: {
-              cacheName: 'app-script-chunks',
-              cacheableResponse: { statuses: [0, 200] },
-              expiration: {
-                maxEntries: 50,
-                maxAgeSeconds: 30 * 24 * 60 * 60,
-              },
-            },
-          },
-        ],
+        clientsClaim: true,
+        importScripts: ['workspace-manifest-handler.js'],
       },
-      manifest: {
-        name: 'MattBees Water App',
-        short_name: 'MattBees Water',
-        description: 'Offline-ready company water operations application',
-        background_color: '#0B3B45',
-        theme_color: '#0B3B45',
-        icons: [
-          { src: 'mattbees-water-app.svg', sizes: 'any', type: 'image/svg+xml', purpose: 'any maskable' }
-        ]
-      }
+      manifest: false,
     })
-  ]
+  ],
+  build: {
+    rollupOptions: {
+      output: {
+        manualChunks(id) {
+          const normalizedId = id.replace(/\\/g, "/");
+
+          if (
+            normalizedId.includes("/node_modules/react/") ||
+            normalizedId.includes("/node_modules/react-dom/") ||
+            normalizedId.includes("/node_modules/scheduler/")
+          ) {
+            return "react-vendor";
+          }
+
+          if (normalizedId.includes("/node_modules/@supabase/")) {
+            return "supabase-vendor";
+          }
+        },
+      },
+    },
+  },
 });

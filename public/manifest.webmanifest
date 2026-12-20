@@ -1,11 +1,11 @@
 {
   "id": "/",
-  "short_name": "MattBees Water",
   "name": "MattBees Water App",
+  "short_name": "MattBees Water",
   "description": "Offline-ready company water operations application",
   "icons": [
     {
-      "src": "mattbees-water-app.svg",
+      "src": "/mattbees-water-app.svg",
       "type": "image/svg+xml",
       "sizes": "any",
       "purpose": "any maskable"

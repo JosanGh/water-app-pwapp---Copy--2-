@@ -8,8 +8,8 @@ import {
   resolveLineUnitPrice,
   restoreSaleToProducts,
   validateCartStock,
-} from "./engine";
-import type { CartItem, SupermarketProduct } from "./types";
+} from "./engine.ts";
+import type { CartItem, SupermarketProduct } from "./types.ts";
 
 const SAMPLE_MILK: SupermarketProduct = {
   id: "milk-1",

@@ -4,6 +4,8 @@ import {
   Warehouse,
   Factory,
   Wallet,
+  ChevronDown,
+  ChevronRight,
   FileBarChart,
   ShieldCheck,
   LogOut,
@@ -22,9 +24,25 @@ import {
   BarChart3,
   Settings2,
   Zap,
+  Network,
+  HeartHandshake,
+  CalendarDays,
+  ChartNoAxesCombined,
+  UserCheck,
 } from "lucide-react";
-import { getRoleMeta, hasPermission } from "../../config/roles";
-import { getProduct, PRODUCTS } from "../../config/products";
+import {
+  getRoleMeta,
+  hasPermission,
+  isSchoolRouteAllowed,
+  isChurchRouteAllowed,
+} from "../../config/roles";
+
+import {
+  getProduct,
+  PRODUCTS,
+  SCHOOL_NAV_ITEMS,
+  CHURCH_NAV_ITEMS,
+} from "../../config/products";
 import { isValidOfflinePin } from "../../lib/storage";
 
 const WATER_NAV_ITEMS = [
@@ -106,7 +124,7 @@ const PHARMACY_NAV_ITEMS = [
 
 const ELECTRICAL_NAV_ITEMS = [
   {
-    id: "electrical-shop",
+    id: "electrical:pos",
     label: "Electrical Shop",
     icon: Zap,
     roles: ["owner", "manager", "cashier", "driver"],
@@ -125,10 +143,351 @@ const ELECTRICAL_NAV_ITEMS = [
   },
 ];
 
+
+function canAccessNavigationItem(item, userRole, productId) {
+  if (Array.isArray(item.children) && item.children.length > 0) {
+    return item.children.some((child) =>
+      canAccessNavigationItem(child, userRole, productId),
+    );
+  }
+
+  if (productId === PRODUCTS.school.id) {
+    return isSchoolRouteAllowed(item.id, userRole);
+  }
+
+  if (productId === PRODUCTS.church.id) {
+    return isChurchRouteAllowed(userRole, item.id);
+  }
+
+  return hasPermission(userRole, item.id);
+}
+
+function filterNavigationItems(items, userRole, productId) {
+  return items
+    .map((item) => {
+      if (Array.isArray(item.children) && item.children.length > 0) {
+        const children = item.children.filter((child) =>
+          canAccessNavigationItem(child, userRole, productId),
+        );
+
+        return children.length > 0
+          ? { ...item, children }
+          : null;
+      }
+
+      return canAccessNavigationItem(item, userRole, productId)
+        ? item
+        : null;
+    })
+    .filter(Boolean);
+}
+
+export function SchoolDropdownNav({ activePage, userRole, onSelectPage }) {
+  const [openGroups, setOpenGroups] = useState({});
+
+  useEffect(() => {
+    const parentGroup = SCHOOL_NAV_ITEMS.find((item) =>
+      item.children?.some((child) => child.id === activePage),
+    );
+    if (parentGroup) {
+      setOpenGroups({ [parentGroup.id]: true });
+    }
+  }, [activePage]);
+
+  const toggleGroup = (groupId) => {
+    setOpenGroups((prev) =>
+      prev[groupId] ? {} : { [groupId]: true },
+    );
+  };
+
+  return (
+    <nav className="space-y-1">
+      {filterNavigationItems(
+        SCHOOL_NAV_ITEMS,
+        userRole,
+        PRODUCTS.school.id,
+      ).map((item) => {
+        if (!item.children) {
+          const active = activePage === item.id;
+          return (
+            <button
+              key={item.id}
+              type="button"
+              onClick={() => onSelectPage(item.id)}
+              className={`w-full flex items-center justify-between px-3 py-2 rounded text-left text-sm ${
+                active ? "font-semibold bg-slate-800 text-white" : "text-slate-300 hover:bg-slate-800/60"
+              }`}
+            >
+              <span>{item.label}</span>
+            </button>
+          );
+        }
+
+        const visibleChildren = item.children.filter((child) => isSchoolRouteAllowed(child.id, userRole),);
+        if (visibleChildren.length === 0) return null;
+        const isOpen = Boolean(openGroups[item.id]);
+
+        return (
+          <div key={item.id} className="space-y-0.5">
+            <button
+              type="button"
+              onClick={() => toggleGroup(item.id)}
+              className="w-full flex items-center justify-between px-3 py-2 rounded text-left text-sm font-medium text-slate-200 hover:bg-slate-800/60"
+            >
+              <span>{item.label}</span>
+              {isOpen ? <ChevronDown className="w-4 h-4" /> : <ChevronRight className="w-4 h-4" />}
+            </button>
+            {isOpen && (
+              <div className="pl-5 space-y-0.5">
+                {visibleChildren.map((child) => {
+                  const active = activePage === child.id;
+                  return (
+                    <button
+                      key={child.id}
+                      type="button"
+                      onClick={() => onSelectPage(child.id)}
+                      className={`w-full flex items-center px-3 py-1.5 rounded text-left text-xs ${
+                        active ? "font-semibold bg-slate-800 text-white" : "text-slate-400 hover:bg-slate-800/50"
+                      }`}
+                    >
+                      {child.label}
+                    </button>
+                  );
+                })}
+              </div>
+            )}
+          </div>
+        );
+      })}
+    </nav>
+  );
+}
+
+export function BrandIcon({ name = "School", className = "h-4 w-4" }) {
+  switch (name) {
+    case "LayoutDashboard":
+      return (
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" className={className} aria-hidden="true">
+          <rect x="3" y="3" width="7" height="9" rx="1" />
+          <rect x="14" y="3" width="7" height="5" rx="1" />
+          <rect x="14" y="12" width="7" height="9" rx="1" />
+          <rect x="3" y="16" width="7" height="5" rx="1" />
+        </svg>
+      );
+    case "GraduationCap":
+      return (
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" className={className} aria-hidden="true">
+          <path d="M22 10L12 5 2 10l10 5 10-5z" />
+          <path d="M6 12v5c0 1.7 2.7 3 6 3s6-1.3 6-3v-5" />
+        </svg>
+      );
+    case "Users":
+      return (
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" className={className} aria-hidden="true">
+          <path d="M16 21v-2a4 4 0 0 0-4-4H6a4 4 0 0 0-4 4v2" />
+          <circle cx="9" cy="7" r="4" />
+          <path d="M22 21v-2a4 4 0 0 0-3-3.87" />
+          <path d="M16 3.13a4 4 0 0 1 0 7.75" />
+        </svg>
+      );
+    case "ClipboardCheck":
+      return (
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" className={className} aria-hidden="true">
+          <rect x="8" y="2" width="8" height="4" rx="1" />
+          <path d="M16 4h2a2 2 0 0 1 2 2v14a2 2 0 0 1-2 2H6a2 2 0 0 1-2-2V6a2 2 0 0 1 2-2h2" />
+          <path d="m9 14 2 2 4-4" />
+        </svg>
+      );
+    case "Award":
+      return (
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" className={className} aria-hidden="true">
+          <circle cx="12" cy="8" r="6" />
+          <path d="M15.477 12.89 17 22l-5-3-5 3 1.523-9.11" />
+        </svg>
+      );
+    case "Wallet":
+      return (
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" className={className} aria-hidden="true">
+          <path d="M19 7V4a1 1 0 0 0-1-1H5a2 2 0 0 0 0 4h15a1 1 0 0 1 1 1v4h-3a2 2 0 0 0 0 4h3a1 1 0 0 0 1-1v-2a1 1 0 0 0-1-1" />
+          <path d="M3 5v14a2 2 0 0 0 2 2h15a1 1 0 0 0 1-1v-4" />
+        </svg>
+      );
+    case "Briefcase":
+      return (
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" className={className} aria-hidden="true">
+          <rect x="2" y="7" width="20" height="14" rx="2" />
+          <path d="M16 21V5a2 2 0 0 0-2-2h-4a2 2 0 0 0-2 2v16" />
+        </svg>
+      );
+    case "UserCheck":
+      return (
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" className={className} aria-hidden="true">
+          <path d="M16 21v-2a4 4 0 0 0-4-4H6a4 4 0 0 0-4 4v2" />
+          <circle cx="9" cy="7" r="4" />
+          <polyline points="16 11 18 13 22 9" />
+        </svg>
+      );
+    case "Settings":
+      return (
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" className={className} aria-hidden="true">
+          <circle cx="12" cy="12" r="3" />
+          <path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 0 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 0 1-4 0v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 0 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 0 1 0-4h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 0 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 0 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 0 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9a1.65 1.65 0 0 0 1.51 1H21a2 2 0 0 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z" />
+        </svg>
+      );
+
+    case "Network":
+      return <Network className={className} />;
+
+    case "HeartHandshake":
+      return <HeartHandshake className={className} />;
+
+    case "CalendarDays":
+      return <CalendarDays className={className} />;
+
+    case "ChartNoAxesCombined":
+      return <ChartNoAxesCombined className={className} />;
+
+    default:
+      return (
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" className={className} aria-hidden="true">
+          <path d="M4 19.5v-15A2.5 2.5 0 0 1 6.5 2H20v20H6.5a2.5 2.5 0 0 1 0-5H20" />
+        </svg>
+      );
+  }
+}
+
+
+export default function Navigation({
+  activePage = "school:overview",
+  userRole = "owner",
+  productId = PRODUCTS.school.id,
+  onSelectPage,
+  navItems,
+}) {
+  const sourceItems =
+    navItems ??
+    (productId === PRODUCTS.church.id
+      ? CHURCH_NAV_ITEMS
+      : productId === PRODUCTS.school.id
+        ? SCHOOL_NAV_ITEMS
+        : []);
+
+  const allowedItems = useMemo(
+    () => filterNavigationItems(sourceItems, userRole, productId),
+    [sourceItems, userRole, productId],
+  );
+
+  const [openGroups, setOpenGroups] = useState({});
+
+  useEffect(() => {
+    const parentGroup = sourceItems.find((item) =>
+      item.children?.some((child) => child.id === activePage),
+    );
+
+    if (parentGroup) {
+      setOpenGroups({ [parentGroup.id]: true });
+    }
+  }, [activePage, sourceItems]);
+
+  const toggleGroup = (groupId) => {
+    setOpenGroups((prev) =>
+      prev[groupId] ? {} : { [groupId]: true },
+    );
+  };
+
+  return (
+    <nav aria-label="Product Navigation" className="space-y-1 text-sm">
+      {allowedItems.map((item) => {
+        if (Array.isArray(item.children) && item.children.length > 0) {
+          const isOpen = Boolean(openGroups[item.id]);
+
+          const hasActiveChild = item.children.some(
+            (child) => child.id === activePage,
+          );
+
+          return (
+            <div key={item.id} className="space-y-0.5">
+              <button
+                type="button"
+                aria-expanded={isOpen}
+                onClick={() => toggleGroup(item.id)}
+                className={`flex w-full items-center justify-between rounded-lg px-3 py-2 text-left font-medium transition ${
+                  hasActiveChild
+                    ? "bg-slate-100 text-slate-900 dark:bg-slate-800 dark:text-slate-100"
+                    : "hover:bg-slate-100/70 dark:hover:bg-slate-800/60"
+                }`}
+              >
+                <span className="flex items-center gap-2.5">
+                  <BrandIcon
+                    name={item.icon}
+                    className="h-4 w-4 shrink-0"
+                  />
+                  <span>{item.label}</span>
+                </span>
+
+                <span className="text-xs opacity-65">
+                  {isOpen ? "▾" : "▸"}
+                </span>
+              </button>
+
+              {isOpen && (
+                <div className="ml-4 space-y-0.5 border-l pl-2.5 dark:border-slate-800">
+                  {item.children.map((child) => {
+                    const isActive = child.id === activePage;
+
+                    return (
+                      <button
+                        key={child.id}
+                        type="button"
+                        aria-current={isActive ? "page" : undefined}
+                        onClick={() => onSelectPage?.(child.id)}
+                        className={`block w-full rounded-md px-2.5 py-1.5 text-left text-xs transition ${
+                          isActive
+                            ? "bg-blue-600 font-semibold text-white"
+                            : "opacity-80 hover:bg-slate-100 hover:opacity-100 dark:hover:bg-slate-800"
+                        }`}
+                      >
+                        {child.label}
+                      </button>
+                    );
+                  })}
+                </div>
+              )}
+            </div>
+          );
+        }
+
+        const isActive = item.id === activePage;
+
+        return (
+          <button
+            key={item.id}
+            type="button"
+            aria-current={isActive ? "page" : undefined}
+            onClick={() => onSelectPage?.(item.id)}
+            className={`flex w-full items-center gap-2.5 rounded-lg px-3 py-2 text-left font-medium transition ${
+              isActive
+                ? "bg-blue-600 font-semibold text-white"
+                : "hover:bg-slate-100/70 dark:hover:bg-slate-800/60"
+            }`}
+          >
+            <BrandIcon
+              name={item.icon}
+              className="h-4 w-4 shrink-0"
+            />
+            <span>{item.label}</span>
+          </button>
+        );
+      })}
+    </nav>
+  );
+}
+
 export const Sidebar = memo(function Sidebar({
   page,
   setPage,
   role,
+  churchRoleContext,
   productId,
   companyName,
   onLogout,
@@ -136,37 +495,121 @@ export const Sidebar = memo(function Sidebar({
   onClose,
   offlineAccessEnabled = false,
 }) {
-  const normalizedRole = String(role || "").toLowerCase();
+  const normalizedRole = String(role || "")
+    .trim()
+    .toLowerCase()
+    .replace(/[\s-]+/g, "_");
+
   const currentProduct = getProduct(productId);
+
+  const isSchoolWorkspace = productId === PRODUCTS.school.id;
+  const isChurchWorkspace = productId === PRODUCTS.church.id;
+
+  const isGroupedWorkspace = isSchoolWorkspace || isChurchWorkspace;
+
+  const [openGroups, setOpenGroups] = useState(() => {
+    const initial = {};
+
+    const items = [
+      ...SCHOOL_NAV_ITEMS,
+      ...CHURCH_NAV_ITEMS,
+    ];
+
+    for (const item of items) {
+      if (Array.isArray(item.children) && item.children.length > 0) {
+        initial[item.id] = false;
+      }
+    }
+
+    return initial;
+  });
+
+  const toggleGroup = (groupId) => {
+    setOpenGroups((prev) =>
+      prev[groupId] ? {} : { [groupId]: true },
+    );
+  };
+
+  const effectiveRole =
+  normalizedRole === "presiding" ||
+  normalizedRole === "presiding_pastor"
+    ? "branch_pastor"
+    : normalizedRole;
+
+  useEffect(() => {
+    if (!isGroupedWorkspace) return;
+
+    const items = isChurchWorkspace
+      ? CHURCH_NAV_ITEMS
+      : SCHOOL_NAV_ITEMS;
+
+    const parentGroup = items.find((item) =>
+      item.children?.some((child) => child.id === page),
+    );
+
+    if (parentGroup) {
+      setOpenGroups({ [parentGroup.id]: true });
+    }
+  }, [page, isGroupedWorkspace, isChurchWorkspace]);
+
 
   const visibleItems = useMemo(() => {
     if (productId === PRODUCTS.supermarket.id) {
       return SUPERMARKET_NAV_ITEMS.filter((item) =>
-        item.roles.includes(normalizedRole),
+        canAccessNavigationItem(item, effectiveRole)
       );
     }
+
     if (productId === PRODUCTS.pharmacy.id) {
       return PHARMACY_NAV_ITEMS.filter((item) =>
-        item.roles.includes(normalizedRole),
+        canAccessNavigationItem(item, effectiveRole)
       );
     }
+
     if (productId === PRODUCTS.electricalShop.id) {
       return ELECTRICAL_NAV_ITEMS.filter((item) =>
-        item.roles.includes(normalizedRole),
+        canAccessNavigationItem(item, effectiveRole)
       );
     }
-    return WATER_NAV_ITEMS.filter((item) =>
-      hasPermission(normalizedRole, item.id),
-    );
-  }, [normalizedRole, productId]);
 
-  const BrandIcon =
-    productId === PRODUCTS.supermarket.id
-      ? ShoppingCart
-      : productId === PRODUCTS.pharmacy.id
-          ? Pill
-          : productId === PRODUCTS.electricalShop.id
-            ? Zap
+    if (isSchoolWorkspace) {
+      return filterNavigationItems(
+        SCHOOL_NAV_ITEMS,
+        effectiveRole,
+        PRODUCTS.school.id
+      );
+    }
+
+    if (isChurchWorkspace) {
+      return filterNavigationItems(
+        CHURCH_NAV_ITEMS,
+        churchRoleContext || effectiveRole,
+        PRODUCTS.church.id
+      );
+    }
+
+    return WATER_NAV_ITEMS.filter((item) =>
+      canAccessNavigationItem(item, effectiveRole)
+    );
+  }, [
+    productId,
+    effectiveRole,
+    churchRoleContext,
+    isSchoolWorkspace,
+    isChurchWorkspace,
+  ]);
+
+  const VerticalBrandIcon =
+  productId === PRODUCTS.supermarket.id
+    ? ShoppingCart
+    : productId === PRODUCTS.pharmacy.id
+      ? Pill
+      : productId === PRODUCTS.electricalShop.id
+        ? Zap
+        : productId === PRODUCTS.church.id
+          ? HeartHandshake
+          : productId === PRODUCTS.school.id
+            ? UserCheck
             : Droplets;
 
   return (
@@ -178,19 +621,19 @@ export const Sidebar = memo(function Sidebar({
         />
       )}
       <aside
-        className={`pw-sidebar fixed sm:static inset-y-0 left-0 z-40 flex flex-col w-64 sm:w-60 shrink-0 min-h-screen px-3 py-4 transition-transform ${open ? "translate-x-0" : "-translate-x-full sm:translate-x-0"}`}
+        className={`pw-sidebar ${isSchoolWorkspace ? "pw-sidebar-school" : ""} fixed sm:static inset-y-0 left-0 z-40 flex flex-col w-64 sm:w-60 shrink-0 min-h-screen px-3 py-4 transition-transform ${open ? "translate-x-0" : "-translate-x-full sm:translate-x-0"}`}
       >
         <div className="flex items-center justify-between px-2 mb-6">
           <div className="flex items-center gap-2 min-w-0">
-            <div className="w-8 h-8 rounded-lg bg-[#1C8C9E] flex items-center justify-center shrink-0">
-              <BrandIcon size={16} className="text-[#0B3B45]" />
+            <div className={`w-9 h-9 rounded-xl flex items-center justify-center shrink-0 ${isSchoolWorkspace ? "school-brand-mark" : "bg-[#1C8C9E]"}`}>
+              <VerticalBrandIcon size={16} className="text-[#0B3B45]" />
             </div>
             <div className="min-w-0">
               <p className="font-display font-extrabold text-[15px] text-[#F2F4EF] truncate">
                 {companyName || "Company"}
               </p>
               {currentProduct && (
-                <p className="text-[10px] uppercase tracking-wider text-[#B9CFCE] truncate">
+                <p className={`text-[10px] uppercase tracking-wider text-[#B9CFCE] truncate ${isSchoolWorkspace ? "school-brand-caption" : ""}`}>
                   {currentProduct.name}
                 </p>
               )}
@@ -207,24 +650,99 @@ export const Sidebar = memo(function Sidebar({
         </div>
 
         <nav className="flex-1 space-y-1">
-          {visibleItems.map((i) => {
-            const Icon = i.icon;
-            const active = page === i.id;
-            return (
-              <button
-                type="button"
-                key={i.id}
-                onClick={() => {
-                  setPage(i.id);
-                  if (onClose) onClose();
-                }}
-                className={`pw-nav-item w-full flex items-center gap-2.5 px-3 py-2.5 rounded-lg text-sm transition ${active ? "pw-nav-item-active" : ""}`}
-              >
-                <Icon size={16} />
-                <span className="flex-1 text-left">{i.label}</span>
-              </button>
-            );
-          })}
+          {isGroupedWorkspace
+            ? visibleItems.map((item) => {
+                if (Array.isArray(item.children) && item.children.length > 0) {
+                  const isOpen = Boolean(openGroups[item.id]);
+                  const hasActiveChild = item.children.some(
+                    (child) => child.id === page,
+                  );
+                  return (
+                    <div key={item.id} className="space-y-0.5">
+                      <button
+                        type="button"
+                        aria-expanded={isOpen}
+                        onClick={() => toggleGroup(item.id)}
+                        className={`pw-nav-item w-full flex items-center justify-between px-3 py-2 rounded-lg text-sm transition ${
+                          hasActiveChild ? "pw-nav-item-active" : ""
+                        }`}
+                      >
+                        <span className="flex items-center gap-2.5">
+                          <BrandIcon name={item.icon} className="h-4 w-4 shrink-0" />
+                          <span>{item.label}</span>
+                        </span>
+                        {isOpen ? (
+                          <ChevronDown size={15} />
+                        ) : (
+                          <ChevronRight size={15} />
+                        )}
+                      </button>
+                      {isOpen && (
+                        <div className="ml-4 space-y-0.5 border-l border-white/15 pl-2.5">
+                          {item.children.map((child) => {
+                            const active = page === child.id;
+                            return (
+                              <button
+                                type="button"
+                                key={child.id}
+                                onClick={() => {
+                                  setPage(child.id);
+                                  if (onClose) onClose();
+                                }}
+                                className={`pw-nav-item w-full flex items-center px-3 py-1.5 rounded-lg text-xs transition ${
+                                  active ? "pw-nav-item-active" : ""
+                                }`}
+                              >
+                                <span className="flex-1 text-left">
+                                  {child.label}
+                                </span>
+                              </button>
+                            );
+                          })}
+                        </div>
+                      )}
+                    </div>
+                  );
+                }
+
+                const active = page === item.id;
+                return (
+                  <button
+                    type="button"
+                    key={item.id}
+                    onClick={() => {
+                      setPage(item.id);
+                      if (onClose) onClose();
+                    }}
+                    className={`pw-nav-item w-full flex items-center gap-2.5 px-3 py-2.5 rounded-lg text-sm transition ${
+                      active ? "pw-nav-item-active" : ""
+                    }`}
+                  >
+                    <BrandIcon name={item.icon} className="h-4 w-4 shrink-0" />
+                    <span className="flex-1 text-left">{item.label}</span>
+                  </button>
+                );
+              })
+            : visibleItems.map((i) => {
+                const Icon = i.icon;
+                const active = page === i.id;
+                return (
+                  <button
+                    type="button"
+                    key={i.id}
+                    onClick={() => {
+                      setPage(i.id);
+                      if (onClose) onClose();
+                    }}
+                    className={`pw-nav-item w-full flex items-center gap-2.5 px-3 py-2.5 rounded-lg text-sm transition ${
+                      active ? "pw-nav-item-active" : ""
+                    }`}
+                  >
+                    <Icon size={16} />
+                    <span className="flex-1 text-left">{i.label}</span>
+                  </button>
+                );
+              })}
         </nav>
 
         {!offlineAccessEnabled && (
@@ -255,8 +773,19 @@ function formatNotificationTime(ts) {
   return String(ts);
 }
 
+function belongsToWorkspace(notification, productId) {
+  if (notification?.productId) {
+    return notification.productId === productId;
+  }
+  return (
+    productId === PRODUCTS.water.id ||
+    String(notification?.id || "").startsWith("subscription-expiry-")
+  );
+}
+
 export function TopBar({
   session = {},
+  productId = PRODUCTS.water.id,
   online,
   supabaseConfigured,
   syncStatus = "idle",
@@ -279,7 +808,10 @@ export function TopBar({
   const notifRef = useRef(null);
 
   const { notifications, unreadCount } = useMemo(() => {
-    const list = Array.isArray(data?.notifications) ? data.notifications : [];
+    const list = (Array.isArray(data?.notifications) ? data.notifications : [])
+      .filter((notification) =>
+        belongsToWorkspace(notification, productId),
+      );
     let unread = 0;
     const mapped = list
       .map((n, index) => {
@@ -294,7 +826,7 @@ export function TopBar({
       })
       .sort((a, b) => b._sortMs - a._sortMs);
     return { notifications: mapped, unreadCount: unread };
-  }, [data?.notifications]);
+  }, [data?.notifications, productId]);
 
   const syncConfirmed =
     !offlineOnly && supabaseConfigured && online && syncStatus === "synced";
@@ -322,17 +854,17 @@ export function TopBar({
 
   const handleOpenNotifications = () => {
     const nextOpen = !notifOpen;
-    if (nextOpen && unreadCount > 0) {
+    if (nextOpen && unreadCount > 0 && typeof mutate === "function") {
       mutate(
         (prev) => ({
           ...prev,
           notifications: (prev.notifications || []).map((n) => ({
             ...n,
-            read: true,
+            read: belongsToWorkspace(n, productId) ? true : n.read,
           })),
         }),
         "Read Notifications",
-        "Marked all system notifications as read",
+        `Marked ${getProduct(productId)?.name || "workspace"} notifications as read`,
       );
     }
     setNotifOpen(nextOpen);
@@ -362,7 +894,9 @@ export function TopBar({
       return;
     }
     if (offlineDialog !== "logout" && offlinePin !== confirmPin) {
-      setOfflineError("The PINs do not match.");
+      setOfflineError(
+        "Enter your device PIN: 6 alphanumeric characters or 8 to 12 digits.",
+      );
       return;
     }
     setOfflineBusy(true);
@@ -451,16 +985,22 @@ export function TopBar({
               <div className="absolute right-0 mt-2 w-80 max-w-[calc(100vw-2rem)] bg-white dark:bg-[#132025] rounded-xl border border-[#DDE3DA] dark:border-[#24363D] shadow-xl z-50 p-3">
                 <div className="flex items-center justify-between pb-2 border-b border-[#EDEFEA] dark:border-[#24363D]">
                   <p className="font-bold text-xs text-[#0B3B45] dark:text-gray-100">
-                    System Notifications
+                    {getProduct(productId)?.name || "Workspace"} Notifications
                   </p>
                   {notifications.length > 0 && (
                     <button
                       type="button"
                       onClick={() =>
                         mutate(
-                          (prev) => ({ ...prev, notifications: [] }),
+                          (prev) => ({
+                            ...prev,
+                            notifications: (prev.notifications || []).filter(
+                              (notification) =>
+                                !belongsToWorkspace(notification, productId),
+                            ),
+                          }),
                           "Cleared Notifications",
-                          "",
+                          `${getProduct(productId)?.name || "Workspace"} notifications`,
                         )
                       }
                       className="text-[10px] text-[#C4472F] hover:underline"

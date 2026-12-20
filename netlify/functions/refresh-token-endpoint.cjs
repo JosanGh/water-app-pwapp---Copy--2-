@@ -1,5 +1,27 @@
 const jwt = require('jsonwebtoken');
 
+function parseCookies(cookieHeader) {
+  return String(cookieHeader || '')
+    .split(';')
+    .map((cookie) => cookie.trim())
+    .filter(Boolean)
+    .reduce((acc, cookie) => {
+      const separatorIndex = cookie.indexOf('=');
+      if (separatorIndex <= 0) return acc;
+
+      const key = cookie.slice(0, separatorIndex).trim();
+      const rawValue = cookie.slice(separatorIndex + 1).trim();
+      if (!key) return acc;
+
+      try {
+        acc[key] = decodeURIComponent(rawValue);
+      } catch {
+        // Ignore malformed cookie entries instead of failing the whole request.
+      }
+      return acc;
+    }, {});
+}
+
 exports.handler = async (event, _context) => {
   // 1. Enforce strict POST request rules
   if (event.httpMethod !== "POST") {
@@ -7,14 +29,9 @@ exports.handler = async (event, _context) => {
   }
 
   // 2. Extract and robustly parse cookies from request headers
-  const cookieHeader = event.headers.cookie || event.headers.Cookie || '';
-  const cookies = cookieHeader
-    .split(';')
-    .map(cookie => cookie.trim().split('='))
-    .reduce((acc, [key, value]) => {
-      if (key) acc[key] = decodeURIComponent(value || '');
-      return acc;
-    }, {});
+  const headers = event.headers || {};
+  const cookieHeader = headers.cookie || headers.Cookie || '';
+  const cookies = parseCookies(cookieHeader);
 
   const refreshToken = cookies.pwa_refresh_token;
 
@@ -41,6 +58,31 @@ exports.handler = async (event, _context) => {
 
     // 3. Verify the validity of the refresh token signature
     const decodedUser = jwt.verify(refreshToken, REFRESH_SECRET);
+    const userId =
+      typeof decodedUser?.userId === 'string' ? decodedUser.userId.trim() : '';
+    const role = typeof decodedUser?.role === 'string' ? decodedUser.role.trim() : '';
+    const supportedRoles = new Set([
+      'owner',
+      'manager',
+      'cashier',
+      'driver',
+      'teacher',
+      'student',
+      'general_overseer',
+      'branch_pastor',
+      'ministry_leader',
+      'church_secretary',
+      'financial_officer',
+      'member',
+    ]);
+
+    if (!userId || !supportedRoles.has(role)) {
+      return {
+        statusCode: 403,
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ error: "Invalid refresh token claims." })
+      };
+    }
 
     // 4. Generate a brand new access token valid for 15 minutes
     const newAccessToken = jwt.sign(

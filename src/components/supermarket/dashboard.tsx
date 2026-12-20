@@ -541,17 +541,64 @@ export function SupermarketDashboard({
 
   return (
     <div className="space-y-5">
-      <div className="flex flex-col md:flex-row md:items-center justify-between gap-3">
-        <div>
-          <p className="font-display font-extrabold text-2xl text-[#0B3B45] dark:text-gray-100">
-            {organization?.name || "Supermarket"} · Retail POS &amp; ERP
+      <header className="overflow-hidden rounded-3xl bg-gradient-to-br from-[#0B3B45] via-[#12505C] to-[#1C8C9E] p-5 text-white shadow-lg shadow-[#0B3B45]/10 sm:p-6">
+        <div className="mb-5">
+          <p className="mb-1 text-[10px] font-bold uppercase tracking-[0.2em] text-white/65">
+            Retail operations
           </p>
-          <p className="text-sm text-[#5B6B68] dark:text-[#9BB0AE]">
-            Offline-first checkout, carton/piece stock, GRA taxes, and shift reconciliation.
+          <h1 className="font-display text-2xl font-extrabold tracking-tight sm:text-3xl">
+            {organization?.name || "Supermarket"}
+          </h1>
+          <p className="mt-1 text-sm text-white/75">
+            Offline-first checkout, carton and piece stock, tax, and shift reconciliation.
           </p>
         </div>
 
-        <div className="flex flex-wrap gap-1.5">
+        <div className="grid grid-cols-2 gap-2.5 sm:grid-cols-4">
+          <div className="rounded-2xl border border-white/15 bg-white/10 px-3.5 py-3 backdrop-blur-sm">
+            <p className="text-[10px] font-semibold uppercase tracking-wide text-white/65">
+              Today&apos;s Sales
+            </p>
+            <p className="font-mono text-base font-extrabold text-white">
+              {fmtGHS(summary.todayRevenue)}
+            </p>
+          </div>
+          {canManageInventory && (
+            <div className="rounded-2xl border border-white/15 bg-white/10 px-3.5 py-3 backdrop-blur-sm">
+              <p className="text-[10px] font-semibold uppercase tracking-wide text-white/65">
+                Today&apos;s Profit
+              </p>
+              <p className="font-mono text-base font-extrabold text-white">
+                {fmtGHS(summary.todayProfit)}
+              </p>
+            </div>
+          )}
+          <div className="rounded-2xl border border-white/15 bg-white/10 px-3.5 py-3 backdrop-blur-sm">
+            <p className="text-[10px] font-semibold uppercase tracking-wide text-white/65">
+              Cash on Hand
+            </p>
+            <p className="font-mono text-base font-extrabold text-white">
+              {fmtGHS(summary.cashOnHand)}
+            </p>
+          </div>
+          <div className="rounded-2xl border border-white/15 bg-white/10 px-3.5 py-3 backdrop-blur-sm">
+            <p className="text-[10px] font-semibold uppercase tracking-wide text-white/65">
+              Stock Alerts
+            </p>
+            <p className="font-mono text-base font-extrabold text-white">
+              {summary.invAlerts.lowStock.length +
+                summary.invAlerts.outOfStock.length +
+                summary.invAlerts.expired.length +
+                summary.invAlerts.expiringSoon.length}
+            </p>
+          </div>
+        </div>
+      </header>
+
+      <nav
+        aria-label="Supermarket workspace pages"
+        className="flex gap-2 overflow-x-auto rounded-2xl border border-[#DDE3DA] bg-white p-2 shadow-sm dark:border-[#24363D] dark:bg-[#132025]"
+      >
           {availableTabs.map((tab) => {
             const Icon = tab.icon;
             const active = activeTab === tab.id;
@@ -560,19 +607,19 @@ export function SupermarketDashboard({
                 key={tab.id}
                 type="button"
                 onClick={() => selectTab(tab.id)}
-                className={`inline-flex items-center gap-1.5 px-3 py-2 rounded-xl text-xs font-semibold transition ${
+                aria-current={active ? "page" : undefined}
+                className={`inline-flex shrink-0 items-center gap-2 rounded-xl border px-3.5 py-2.5 text-sm font-semibold transition-colors focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#1C8C9E] ${
                   active
-                    ? "bg-[#0B3B45] text-white"
-                    : "bg-white dark:bg-[#132025] border border-[#DDE3DA] dark:border-[#24363D] text-[#0B3B45] dark:text-gray-200 hover:bg-[#EAF3F1]"
+                    ? "border-[#0B3B45] bg-[#0B3B45] text-white shadow-sm dark:border-[#1C8C9E] dark:bg-[#1C8C9E]"
+                    : "border-transparent bg-transparent text-[#5B6B68] hover:border-[#DDE3DA] hover:bg-[#F7F8F5] hover:text-[#0B3B45] dark:text-[#9BB0AE] dark:hover:border-[#24363D] dark:hover:bg-[#0B1417] dark:hover:text-[#EAF3F1]"
                 }`}
               >
                 <Icon size={14} />
-                {tab.label}
+                <span className="whitespace-nowrap">{tab.label}</span>
               </button>
             );
           })}
-        </div>
-      </div>
+      </nav>
 
       {(summary.invAlerts.lowStock.length > 0 ||
         summary.invAlerts.outOfStock.length > 0 ||

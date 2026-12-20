@@ -7,6 +7,13 @@ import { TermsAndPolicy } from "./water-factory/TermsAndPolicy";
 import { PRODUCT_OPTIONS, PRODUCTS } from "../config/products";
 import manasLogo from "../assets/images/ManasXplorer-logo.jpg";
 
+const SCHOOL_STAGE_LABELS = {
+  creche_kg: "Creche / KG",
+  primary: "Primary",
+  jhs: "JHS",
+  shs: "SHS",
+};
+
 function WorkspaceProductSelect({ value, onChange }) {
   return (
     <label className="block text-xs font-semibold text-[#5B6B68] uppercase">
@@ -35,6 +42,7 @@ export function LoginScreen({
   workspaceRequired = false,
   passwordRecovery = false,
   companyName = "",
+  schoolCategoryLabel = "",
   organizationId = null,
   organizationRole = null,
   subscriptionStatus = null,
@@ -62,8 +70,12 @@ export function LoginScreen({
   const [newPassword, setNewPassword] = useState("");
   const [confirmPassword, setConfirmPassword] = useState("");
   const [newCompanyName, setNewCompanyName] = useState("");
+  const [firstName, setFirstName] = useState("");
+  const [lastName, setLastName] = useState("");
   const [selectedWorkspaceProduct, setSelectedWorkspaceProduct] =
     useState(workspaceProductId);
+  const [selectedSchoolCategory, setSelectedSchoolCategory] =
+    useState("creche_to_shs");
   const [inviteCode, setInviteCode] = useState("");
   const [fullName, setFullName] = useState("");
   const [workspaceMode, setWorkspaceMode] = useState("create");
@@ -129,7 +141,7 @@ export function LoginScreen({
       setMessage(
         signedIn
           ? `Account created. Register your ${PRODUCT_OPTIONS.find((p) => p.id === selectedWorkspaceProduct)?.name || "selected"} workspace to continue.`
-          : "Check your email to verify your account, then sign in.",
+          : "If email verification is required, check your inbox for a confirmation link. If you already registered, sign in instead.",
       );
     });
   };
@@ -158,11 +170,25 @@ export function LoginScreen({
   const handleCreateOrganization = (event) => {
     event.preventDefault();
     const cleanName = newCompanyName.trim();
+    const cleanFirstName = firstName.trim();
+    const cleanLastName = lastName.trim();
     if (!cleanName) {
-      setFormError("Enter a company name.");
+      setFormError("Enter a workspace name.");
       return;
     }
-    run(() => onCreateOrganization(cleanName, selectedWorkspaceProduct));
+    if (!cleanFirstName || !cleanLastName) {
+      setFormError("Enter your first and last name.");
+      return;
+    }
+    run(() =>
+      onCreateOrganization(
+        cleanName,
+        cleanFirstName,
+        cleanLastName,
+        selectedWorkspaceProduct,
+        selectedSchoolCategory,
+      ),
+    );
   };
 
   const handleJoinOrganizationSubmit = (event) => {
@@ -346,6 +372,9 @@ export function LoginScreen({
                 {organizationId
                   ? `${companyName} cannot access operations while its subscription is ${subscriptionStatus || "inactive"}.`
                   : "A subscription is required before a new workspace can access operations."}
+                {schoolCategoryLabel
+                  ? ` This subscription is for ${schoolCategoryLabel} only.`
+                  : ""}
                 {subscriptionStatus === "grace_period" && graceUntil
                   ? ` Grace access ${graceInFuture ? "ends" : "ended"} ${new Date(graceUntil).toLocaleDateString()}.`
                   : " Contact support to acquire an activation token."}
@@ -412,6 +441,60 @@ export function LoginScreen({
                   value={selectedWorkspaceProduct}
                   onChange={handleWorkspaceProductChange}
                 />
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                  <label className="block text-xs font-semibold text-[#5B6B68] uppercase">
+                    First name
+                    <input
+                      value={firstName}
+                      onChange={(event) => setFirstName(event.target.value)}
+                      className="inp mt-1"
+                      autoComplete="given-name"
+                      maxLength={80}
+                      required
+                    />
+                  </label>
+                  <label className="block text-xs font-semibold text-[#5B6B68] uppercase">
+                    Last name
+                    <input
+                      value={lastName}
+                      onChange={(event) => setLastName(event.target.value)}
+                      className="inp mt-1"
+                      autoComplete="family-name"
+                      maxLength={80}
+                      required
+                    />
+                  </label>
+                </div>
+                {selectedWorkspaceProduct === PRODUCTS.school.id && (
+                  <label className="block text-xs font-semibold text-[#5B6B68] uppercase">
+                    School level category
+                    <select
+                      value={selectedSchoolCategory}
+                      onChange={(event) =>
+                        setSelectedSchoolCategory(event.target.value)
+                      }
+                      className="inp mt-1"
+                      required
+                    >
+                      {PRODUCTS.school.categories.map((category) => (
+                        <option key={category.id} value={category.id}>
+                          {category.label}
+                        </option>
+                      ))}
+                    </select>
+                    <span className="mt-1 block normal-case font-normal">
+                      This workspace subscription will cover only{" "}
+                      {PRODUCTS.school.categories
+                        .find(
+                          (category) =>
+                            category.id === selectedSchoolCategory,
+                        )
+                        ?.stages.map((stage) => SCHOOL_STAGE_LABELS[stage]).join(", ") ||
+                        "the selected school level category"}
+                      . Other categories require their own workspace subscription.
+                    </span>
+                  </label>
+                )}
                 <label className="block text-xs font-semibold text-[#5B6B68] uppercase">
                   Company name
                   <input
@@ -667,6 +750,7 @@ export function LoginScreen({
           isOpen={isTokenModalOpen}
           onClose={() => setIsTokenModalOpen(false)}
           organizationId={organizationId}
+          schoolCategoryLabel={schoolCategoryLabel}
           supabase={supabase}
           showToast={notifyToast}
           onSuccess={() =>

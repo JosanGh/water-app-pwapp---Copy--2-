@@ -203,6 +203,7 @@ export interface Notification {
   title: string;
   msg: string;
   read: boolean;
+  productId?: string;
 }
 
 export interface RollType {
@@ -248,6 +249,7 @@ export interface OrganizationContext {
   id: string;
   name: string;
   productId: string;
+  schoolLevelCategory?: string | null;
   userId: string;
   userName: string;
   role: UserRole;

@@ -283,27 +283,35 @@ export function PharmacyDashboard({
         </div>
       )}
 
-      {/* Botanical Pharmacy Header & Live KPI Strip */}
-      <div className="rounded-2xl bg-gradient-to-r from-[#134E36] via-[#1B6B4A] to-[#16697A] dark:from-[#0E2E22] dark:via-[#143D2D] dark:to-[#113A44] p-5 text-white shadow-sm">
+      <header className="overflow-hidden rounded-3xl bg-gradient-to-br from-[#103D2A] via-[#1B6B4A] to-[#16697A] p-5 text-white shadow-lg shadow-[#134E36]/15 dark:from-[#0E2E22] dark:via-[#143D2D] dark:to-[#113A44] sm:p-6">
         <div className="flex flex-wrap items-start justify-between gap-4">
-          <div className="space-y-1">
-            <div className="inline-flex items-center gap-1.5 rounded-full bg-white/15 px-2.5 py-0.5 text-[11px] font-semibold tracking-wide">
-              <HeartPulse size={13} className="text-emerald-200" />
-              <span>
+          <div className="space-y-2">
+            <p className="flex items-center gap-2 text-[10px] font-bold uppercase tracking-[0.2em] text-emerald-100/75">
+              <HeartPulse size={14} className="text-emerald-200" />
+              Pharmacy operations
+            </p>
+            <div>
+              <h1 className="font-display text-2xl font-extrabold tracking-tight sm:text-3xl">
                 {data?.businessDetails?.name || organization?.name || "Pharmacy"}
-                {councilLicenseNo ? ` · Reg: ${councilLicenseNo}` : ""}
-              </span>
+              </h1>
+              {councilLicenseNo && (
+                <p className="mt-1 text-xs font-medium text-emerald-100/80">
+                  Pharmacy Council registration · {councilLicenseNo}
+                </p>
+              )}
             </div>
-            <h1 className="font-display font-extrabold text-xl sm:text-2xl tracking-tight">
-              {meta.title}
-            </h1>
-            <p className="text-xs text-emerald-100/90">{meta.subtitle}</p>
+            <div className="border-l-2 border-emerald-200/50 pl-3">
+              <p className="text-sm font-bold text-white">{meta.title}</p>
+              <p className="mt-0.5 max-w-xl text-xs leading-relaxed text-emerald-100/85">
+                {meta.subtitle}
+              </p>
+            </div>
           </div>
 
-          <div className="grid grid-cols-2 sm:grid-cols-4 gap-2.5 w-full lg:w-auto">
-            <div className="rounded-xl bg-white/12 backdrop-blur-sm border border-white/15 px-3.5 py-2.5">
-              <p className="text-[10px] font-semibold uppercase tracking-wider text-emerald-100">
-                Today&apos;s Dispensed
+          <div className="grid w-full grid-cols-2 gap-2.5 sm:grid-cols-4 lg:w-auto">
+            <div className="rounded-2xl border border-white/15 bg-white/10 px-3.5 py-3 backdrop-blur-sm">
+              <p className="text-[10px] font-semibold uppercase tracking-wide text-emerald-100">
+                Today&apos;s Revenue
               </p>
               <p className="font-mono font-extrabold text-sm sm:text-base text-white">
                 {fmtGHS(kpis.todayRevenue)}
@@ -311,8 +319,8 @@ export function PharmacyDashboard({
             </div>
 
             {!isCashierOnly && (
-              <div className="rounded-xl bg-white/12 backdrop-blur-sm border border-white/15 px-3.5 py-2.5">
-                <p className="text-[10px] font-semibold uppercase tracking-wider text-emerald-100">
+              <div className="rounded-2xl border border-white/15 bg-white/10 px-3.5 py-3 backdrop-blur-sm">
+                <p className="text-[10px] font-semibold uppercase tracking-wide text-emerald-100">
                   Gross Margin
                 </p>
                 <p className="font-mono font-extrabold text-sm sm:text-base text-emerald-200">
@@ -321,8 +329,8 @@ export function PharmacyDashboard({
               </div>
             )}
 
-            <div className="rounded-xl bg-white/12 backdrop-blur-sm border border-white/15 px-3.5 py-2.5">
-              <p className="text-[10px] font-semibold uppercase tracking-wider text-emerald-100">
+            <div className="rounded-2xl border border-white/15 bg-white/10 px-3.5 py-3 backdrop-blur-sm">
+              <p className="text-[10px] font-semibold uppercase tracking-wide text-emerald-100">
                 Low Stock
               </p>
               <p
@@ -334,8 +342,8 @@ export function PharmacyDashboard({
               </p>
             </div>
 
-            <div className="rounded-xl bg-white/12 backdrop-blur-sm border border-white/15 px-3.5 py-2.5">
-              <p className="text-[10px] font-semibold uppercase tracking-wider text-emerald-100">
+            <div className="rounded-2xl border border-white/15 bg-white/10 px-3.5 py-3 backdrop-blur-sm">
+              <p className="text-[10px] font-semibold uppercase tracking-wide text-emerald-100">
                 Expiry Watch
               </p>
               <p
@@ -349,7 +357,7 @@ export function PharmacyDashboard({
             </div>
           </div>
         </div>
-      </div>
+      </header>
 
       {/* Single Active Section Mounted in Isolated Error Boundary */}
       {currentSection === "pos" && (

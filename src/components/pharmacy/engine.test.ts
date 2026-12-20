@@ -11,8 +11,8 @@ import {
   roundMoney,
   roundQty,
   validateAndPreparePharmacySale,
-} from "./engine";
-import type { PharmacyCartItem, PharmacyDrug } from "./types";
+} from "./engine.ts";
+import type { PharmacyCartItem, PharmacyDrug } from "./types.ts";
 
 function assertEqual<T>(actual: T, expected: T, label?: string): void {
   const actualJson = JSON.stringify(actual);

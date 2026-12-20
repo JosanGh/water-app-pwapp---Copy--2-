@@ -409,8 +409,7 @@ const InviteMemberCard = memo(function InviteMemberCard({
         </p>
       </div>
       <p className="text-xs text-[#5B6B68] dark:text-[#9BB0AE]">
-        The invite is email-bound, single-use, and expires after seven days. The
-        recipient must verify their account with this email.
+        The invite is email-bound, single-use, and expires after 24 hours. The recipient must verify their account with this email.
       </p>
       <div className="grid sm:grid-cols-2 gap-2">
         <input

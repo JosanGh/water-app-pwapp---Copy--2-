@@ -1,6 +1,4 @@
-import {
-  Component,
-  lazy,
+import React, {
   Suspense,
   useState,
   useEffect,
@@ -10,23 +8,28 @@ import {
 import { Droplets } from "lucide-react";
 import {
   applySyncedMetadata,
+  CHURCH_WRITE_QUEUE_EVENT,
   createOrganization,
   acceptOrganizationInvite,
   backfillOrganizationDocument,
   getAuthenticatedUser,
+  getChurchWriteQueueStatus,
   getPersistedSessionUser,
   getOrganization,
   getSupabaseStatus,
+  flushChurchWriteOutbox,
   isPlatformSubscriptionAdmin,
   organizationHasSubscriptionAccess,
   runTenantSyncSmokeTest,
   requestPasswordReset,
+  registerSchoolWorkspaceCategory,
   signIn,
   signOut,
   signUp,
   supabase,
   syncToSupabase,
   updatePassword,
+  updateWorkspaceOwnerName,
   updateOrganizationName,
 } from "./lib/supabaseClient";
 import {
@@ -50,127 +53,33 @@ import {
   unlockOfflineAccess,
   updateOfflineSnapshot,
 } from "./lib/storage";
+import { idbGet, idbSet } from "./lib/indexedDb";
 import { uid } from "./lib/helpers";
 import { CSS_TOOLKIT } from "./styles/styles";
-import { getRoleMeta, hasPermission } from "./config/roles";
+import { getRoleMeta, hasPermission, resolveGuardedChurchRoute } from "./config/roles";
 import { isProductPage, PRODUCTS } from "./config/products";
 import { Toast } from "./components/water-factory/Toast";
+import {
+  WorkspaceRenderer,
+  resolveGuardedSchoolRoute,
+} from "./components/WorkspaceRenderer";
 import { LoginScreen } from "./components/LoginScreen";
+import { SubscriptionAdminPortal } from "./components/admin/SubscriptionAdminPortal";
 import { BusinessDetailsModal } from "./components/water-factory/BusinessDetailsModal";
 import { Sidebar, TopBar } from "./components/water-factory/Navigation";
-import { TermsAndPolicy } from "./components/water-factory/TermsAndPolicy";
+import { getMyChurchRoleAssignments } from "./components/church/services/churchRoles";
 
-const Dashboard = lazy(() =>
-  import("./components/water-factory/Dashboard").then((module) => ({
-    default: module.Dashboard,
-  })),
-);
-const WarehouseModule = lazy(() =>
-  import("./components/water-factory/WarehouseAndPackingModule").then(
-    (module) => ({
-      default: module.WarehouseModule,
-    }),
-  ),
-);
-const ProductionModule = lazy(() =>
-  import("./components/water-factory/ProductionModule").then((module) => ({
-    default: module.ProductionModule,
-  })),
-);
-const SalesModule = lazy(() =>
-  import("./components/water-factory/SalesModule").then((module) => ({
-    default: module.SalesModule,
-  })),
-);
-const ReportsModule = lazy(() =>
-  import("./components/water-factory/ReportsAndDrivers").then((module) => ({
-    default: module.ReportsModule,
-  })),
-);
-const AdminManagementModule = lazy(() =>
-  import("./components/water-factory/AdminAndRole").then((module) => ({
-    default: module.AdminManagementModule,
-  })),
-);
-const AuditLog = lazy(() =>
-  import("./components/water-factory/AuditLog").then((module) => ({
-    default: module.AuditLog,
-  })),
-);
-const OverallGeneralReportView = lazy(() =>
-  import("./components/water-factory/OverallGeneralReportView").then(
-    (module) => ({
-      default: module.OverallGeneralReportView,
-    }),
-  ),
-);
-const ElectricalShopDashboard = lazy(() =>
-  import("./components/electrical/dashboard").then((module) => ({
-    default: module.ElectricalShopDashboard,
-  })),
-);
-const SupermarketDashboard = lazy(() =>
-  import("./components/supermarket/dashboard").then((module) => ({
-    default: module.SupermarketDashboard,
-  })),
-);
-const PharmacyDashboard = lazy(() =>
-  import("./components/pharmacy/dashboard").then((module) => ({
-    default: module.PharmacyDashboard,
-  })),
-);
-const SubscriptionAdminPortal = lazy(() =>
-  import("./components/admin/SubscriptionAdminPortal").then((module) => ({
-    default: module.SubscriptionAdminPortal,
-  })),
-);
-
-const ACTIVE_PAGE_KEY = "pureledger_active_page";
-const WORKSPACE_PRODUCT_KEY = "pureledger_workspace_product";
-
-class WorkspacePageBoundary extends Component {
-  state = { failed: false };
-
-  static getDerivedStateFromError() {
-    return { failed: true };
-  }
-
-  componentDidCatch(error) {
-    console.error("Workspace page failed to render:", error);
-  }
-
-  render() {
-    if (this.state.failed) {
-      return (
-        <section
-          role="alert"
-          className="rounded-2xl border border-amber-300 dark:border-amber-700/60 bg-amber-50 dark:bg-amber-950/40 p-6 text-amber-950 dark:text-amber-100"
-        >
-          <h1 className="text-lg font-bold">This page could not be loaded</h1>
-          <p className="mt-2 text-sm">
-            Your saved company data has not been cleared. Check your connection,
-            then reload the app to try again.
-          </p>
-          <button
-            type="button"
-            onClick={() => window.location.reload()}
-            className="mt-4 rounded-lg bg-[#0B3B45] px-4 py-2 text-sm font-semibold text-white"
-          >
-            Reload app
-          </button>
-        </section>
-      );
-    }
-    return this.props.children;
-  }
-}
+const ACTIVE_PAGE_KEY = "active_page";
+const WORKSPACE_PRODUCT_KEY = "workspace_product";
+const SCHOOL_REGISTRATION_CATEGORY_KEY = "school-registration-category:";
 
 export default function App() {
   const [session, setSession] = useState(null);
   const [authUser, setAuthUser] = useState(null);
   const [organization, setOrganization] = useState(null);
-  const [platformSubscriptionAdmin, setPlatformSubscriptionAdmin] =
-    useState(false);
+  const [churchRoleAssignments, setChurchRoleAssignments] = useState([]);
+  const [churchRolesLoading, setChurchRolesLoading] = useState(false);
+  const [platformSubscriptionAdmin, setPlatformSubscriptionAdmin] = useState(false);
   const [offlineProfile, setOfflineProfile] = useState(null);
   const [offlineRecoveryRequired, setOfflineRecoveryRequired] = useState(false);
   const [darkMode, setDarkMode] = useState(() => getStoredDarkMode());
@@ -194,6 +103,10 @@ export default function App() {
   const [passwordRecovery, setPasswordRecovery] = useState(false);
   const [syncStatus, setSyncStatus] = useState("idle");
   const [online, setOnline] = useState(navigator.onLine);
+  const [churchWriteQueue, setChurchWriteQueue] = useState({
+    pending: 0,
+    blocked: 0,
+  });
   const [toast, setToast] = useState(null);
   const [mobileNavOpen, setMobileNavOpen] = useState(false);
   const [showBusinessModal, setShowBusinessModal] = useState(false);
@@ -208,6 +121,8 @@ export default function App() {
   const inFlightSavesRef = useRef(0);
   const offlineKeyRef = useRef(null);
   const offlineOnlyRef = useRef(false);
+  const churchRoleScopeRef = useRef(null);
+  const schoolRegistrationSaveRef = useRef(new Set());
   const expiryReminderRunRef = useRef("");
   const toastTimerRef = useRef(null);
 
@@ -245,7 +160,71 @@ export default function App() {
 
   useEffect(() => {
     document.title = organization?.name || "Water Operations";
+    const workspaceName = organization?.name?.trim();
+    if (!workspaceName) return undefined;
+
+    const appleTitle = document.querySelector(
+      'meta[name="apple-mobile-web-app-title"]',
+    );
+    if (appleTitle) appleTitle.content = workspaceName;
+
+    const manifestLink = document.querySelector('link[rel="manifest"]');
+    if (!manifestLink) return undefined;
+
+    let active = true;
+    const updateWorkspaceManifest = async () => {
+      if (!navigator.serviceWorker?.controller) return;
+
+      const manifestUrl = new URL("/manifest.webmanifest", window.location.origin);
+      manifestUrl.searchParams.set("workspace", workspaceName);
+      try {
+        const response = await fetch(manifestUrl, { cache: "no-store" });
+        if (!response.ok) {
+          throw new Error(`Manifest update failed with status ${response.status}.`);
+        }
+        if (active) manifestLink.href = manifestUrl.href;
+      } catch (error) {
+        console.warn("Could not update the installed workspace name:", error);
+      }
+    };
+
+    updateWorkspaceManifest();
+    navigator.serviceWorker?.addEventListener(
+      "controllerchange",
+      updateWorkspaceManifest,
+    );
+
+    return () => {
+      active = false;
+      navigator.serviceWorker?.removeEventListener(
+        "controllerchange",
+        updateWorkspaceManifest,
+      );
+    };
   }, [organization?.name]);
+
+  useEffect(() => {
+    let active = true;
+    const refreshChurchWriteQueue = () => {
+      getChurchWriteQueueStatus(authUser?.id || null)
+        .then((status) => {
+          if (active) setChurchWriteQueue(status);
+        })
+        .catch((error) => {
+          console.error("Could not read the pending church write queue:", error);
+        });
+    };
+
+    refreshChurchWriteQueue();
+    window.addEventListener(CHURCH_WRITE_QUEUE_EVENT, refreshChurchWriteQueue);
+    return () => {
+      active = false;
+      window.removeEventListener(
+        CHURCH_WRITE_QUEUE_EVENT,
+        refreshChurchWriteQueue,
+      );
+    };
+  }, [authUser?.id]);
 
   useEffect(() => {
     return () => {
@@ -267,11 +246,16 @@ export default function App() {
   }, [organization]);
 
   const handleWorkspaceProductChange = useCallback((productId) => {
-    if (!Object.values(PRODUCTS).some((product) => product.id === productId)) {
+    const product = Object.values(PRODUCTS).find(
+      (candidate) => candidate.id === productId,
+    );
+    if (!product) {
       return;
     }
     sessionStorage.setItem(WORKSPACE_PRODUCT_KEY, productId);
     setWorkspaceProductId(productId);
+    sessionStorage.setItem(ACTIVE_PAGE_KEY, product.defaultRoute || "dashboard");
+    setPage(product.defaultRoute || "dashboard");
   }, []);
 
   const activateUser = useCallback(
@@ -283,10 +267,16 @@ export default function App() {
       selectedProductId = workspaceProductId,
     ) => {
       setAuthError("");
+      setChurchRoleAssignments([]);
+      setChurchRolesLoading(false);
+
       const isPlatformAdmin =
         navigator.onLine && (await isPlatformSubscriptionAdmin());
       setPlatformSubscriptionAdmin(isPlatformAdmin);
+
       if (isPlatformAdmin) {
+        setChurchRoleAssignments([]);
+        setChurchRolesLoading(false);
         setAuthUser(user);
         setOrganization(null);
         setSession(null);
@@ -295,9 +285,20 @@ export default function App() {
         return;
       }
 
-      const memberOrganization =
+      let memberOrganization =
         offlineOrganization ||
         (await getOrganization(user.id, selectedProductId));
+
+      if (memberOrganization) {
+        handleWorkspaceProductChange(memberOrganization.productId);
+      }
+
+      setChurchRoleAssignments([]);
+
+      setChurchRolesLoading(
+        memberOrganization?.productId === PRODUCTS.church?.id,
+      );
+
       if (!memberOrganization) {
         setAuthUser(user);
         setOrganization(null);
@@ -330,7 +331,66 @@ export default function App() {
       }
 
       const loadedTenant =
-        offlineSnapshot || (await loadData(memberOrganization));
+        offlineSnapshot ||
+        (await loadData(memberOrganization, offlineKey));
+      if (
+        !offlineSnapshot &&
+        loadedTenant.syncStatus === "offline" &&
+        !loadedTenant.cloudData
+      ) {
+        throw new Error(
+          "No saved company data is available on this device. Connect to the internet to load it before working offline.",
+        );
+      }
+      const schoolCategoryIds = PRODUCTS.school.categories.map(
+        (category) => category.id,
+      );
+      const savedSchoolCategory =
+        memberOrganization.productId === PRODUCTS.school.id
+          ? localStorage.getItem(
+              `${SCHOOL_REGISTRATION_CATEGORY_KEY}${memberOrganization.id}`,
+            )
+          : null;
+      const activeSchoolCategory =
+        memberOrganization.productId === PRODUCTS.school.id
+          ? schoolCategoryIds.includes(memberOrganization.schoolLevelCategory)
+            ? memberOrganization.schoolLevelCategory
+            : schoolCategoryIds.includes(savedSchoolCategory)
+              ? savedSchoolCategory
+              : schoolCategoryIds.includes(
+                    loadedTenant.data.school.settings.category,
+                  )
+                ? loadedTenant.data.school.settings.category
+                : "creche_to_shs"
+          : null;
+      if (
+        activeSchoolCategory &&
+        !memberOrganization.schoolLevelCategory &&
+        memberOrganization.role === "owner" &&
+        navigator.onLine
+      ) {
+        memberOrganization = {
+          ...memberOrganization,
+          schoolLevelCategory: await registerSchoolWorkspaceCategory(
+            memberOrganization.id,
+            activeSchoolCategory,
+          ),
+        };
+      }
+      if (
+        activeSchoolCategory &&
+        memberOrganization.schoolLevelCategory &&
+        navigator.onLine
+      ) {
+        try {
+          await cacheOrganizationContext(user.id, memberOrganization);
+        } catch (error) {
+          console.error(
+            "Could not cache the registered school category for offline use:",
+            error,
+          );
+        }
+      }
       revisionRef.current = loadedTenant.revision;
       cloudBaseDataRef.current = loadedTenant.cloudData || null;
       if (offlineKey) offlineKeyRef.current = offlineKey;
@@ -345,6 +405,18 @@ export default function App() {
       setAppSyncStatus(loadedTenant.syncStatus);
       setAppData({
         ...loadedTenant.data,
+        ...(activeSchoolCategory
+          ? {
+              school: {
+                ...loadedTenant.data.school,
+                settings: {
+                  ...loadedTenant.data.school.settings,
+                  category: activeSchoolCategory,
+                  allowedCategoriesByPlan: [activeSchoolCategory],
+                },
+              },
+            }
+          : {}),
         businessDetails: {
           ...loadedTenant.data.businessDetails,
           name: memberOrganization.name,
@@ -356,7 +428,12 @@ export default function App() {
       });
       setLoaded(true);
     },
-    [setAppData, setAppSyncStatus, workspaceProductId],
+    [
+      handleWorkspaceProductChange,
+      setAppData,
+      setAppSyncStatus,
+      workspaceProductId,
+    ],
   );
 
   useEffect(() => {
@@ -433,6 +510,101 @@ export default function App() {
 
   useEffect(() => {
     let active = true;
+
+    const loadChurchRoles = async () => {
+      if (
+        !session?.id ||
+        organization?.productId !== PRODUCTS.church?.id
+      ) {
+        churchRoleScopeRef.current = null;
+        setChurchRoleAssignments([]);
+        setChurchRolesLoading(false);
+        return;
+      }
+
+      const cacheKey =
+        `church-role-assignments:${session.id}:${organization.id}`;
+      if (churchRoleScopeRef.current !== cacheKey) {
+        churchRoleScopeRef.current = cacheKey;
+        setChurchRoleAssignments([]);
+      }
+      setChurchRolesLoading(true);
+
+      try {
+        if (!navigator.onLine) {
+          const assignments = await getMyChurchRoleAssignments(
+            organization.id,
+          );
+          if (!active) return;
+          const currentAssignments = assignments || [];
+          setChurchRoleAssignments(currentAssignments);
+          try {
+            await idbSet(cacheKey, currentAssignments);
+          } catch (cacheError) {
+            console.error("Could not cache Church role assignments:", cacheError);
+          }
+          return;
+        }
+
+        const assignments = await getMyChurchRoleAssignments(
+          organization.id,
+        );
+        if (!active) return;
+
+        const currentAssignments = assignments || [];
+        setChurchRoleAssignments(currentAssignments);
+        try {
+          await idbSet(cacheKey, currentAssignments);
+        } catch (cacheError) {
+          console.error("Could not cache Church role assignments:", cacheError);
+        }
+      } catch (error) {
+        if (!active) return;
+
+        console.error("Could not load Church role assignments:", error);
+        try {
+          const cachedAssignments = await idbGet(cacheKey);
+          if (!active) return;
+          if (Array.isArray(cachedAssignments)) {
+            setChurchRoleAssignments(cachedAssignments);
+            showToast(
+              "Using saved Church roles. Reconnect to verify the latest access.",
+              "warn",
+            );
+          } else {
+            setChurchRoleAssignments([]);
+            showToast(
+              "Church roles are not available offline yet. Reconnect to verify your access.",
+              "warn",
+            );
+          }
+        } catch (cacheError) {
+          console.error("Could not read cached Church role assignments:", cacheError);
+          setChurchRoleAssignments([]);
+          showToast(
+            "Church roles could not be loaded. Reconnect and refresh to verify your access.",
+            "warn",
+          );
+        }
+      } finally {
+        if (active) setChurchRolesLoading(false);
+      }
+    };
+
+    loadChurchRoles();
+
+    return () => {
+      active = false;
+    };
+  }, [session?.id, organization?.id, organization?.productId, online, showToast]);
+
+  const churchRoleContext = {
+    globalRole: session?.role,
+    churchRoles: churchRoleAssignments,
+  };
+
+  useEffect(() => {
+    let active = true;
     const restoreAuth = async () => {
       try {
         let profile = null;
@@ -448,7 +620,9 @@ export default function App() {
         if (active) setOfflineProfile(profile);
         if (navigator.onLine) {
           const user = await getAuthenticatedUser();
-          if (active && user && profile?.userId === user.id && profile.pending) {
+          if ( active && user && profile?.userId === user.id &&
+            (profile.pending || profile.reconciliationPending)
+          ) {
             setAuthUser(user);
             setOfflineRecoveryRequired(true);
           } else if (active && user) {
@@ -543,15 +717,28 @@ export default function App() {
       }
       return;
     }
-    if (organization.productId === PRODUCTS.electricalShop.id) {
-      const allowedElectricalPages = [
-        PRODUCTS.electricalShop.id,
+    if (organization.productId === PRODUCTS.school?.id) {
+      const allowedSchoolExtra = [
         ...(session.role === "owner" ? ["audit"] : []),
         "terms",
       ];
-      if (!allowedElectricalPages.includes(page)) {
-        handlePageChange(PRODUCTS.electricalShop.id);
+      if (allowedSchoolExtra.includes(page)) return;
+      const guarded = resolveGuardedSchoolRoute(page, session.role);
+      if (guarded !== page) {
+        handlePageChange(guarded);
       }
+      return;
+    }
+    if (organization.productId === PRODUCTS.church?.id) {
+      if (page === "terms") return;
+      if (churchRolesLoading) return;
+
+      const guarded = resolveGuardedChurchRoute(page, churchRoleContext);
+
+      if (guarded && guarded !== page) {
+        handlePageChange(guarded);
+      }
+
       return;
     }
     if (
@@ -564,28 +751,45 @@ export default function App() {
       const landingPage = getRoleMeta(session.role).defaultLandingPage;
       if (landingPage !== page) handlePageChange(landingPage);
     }
-  }, [handlePageChange, organization, page, session]);
+  }, [
+  handlePageChange,
+  organization,
+  page,
+  session,
+  churchRolesLoading,
+  churchRoleAssignments,
+]);
 
-  const persistTenantData = useCallback(
-    (nextData, tenant = organization) => {
-      const save = saveQueueRef.current
-        .catch(() => undefined)
-        .then(() =>
-          saveData(nextData, tenant, revisionRef.current, {
-            offlineKey: offlineKeyRef.current,
-            localOnly: offlineOnlyRef.current,
-            cloudData: cloudBaseDataRef.current,
-          }),
-        )
-        .then((result) => {
-          if (result.syncResult.success) {
-            revisionRef.current = result.revision;
-            const syncedNext =
-              result.syncedData ||
-              (result.syncResult.updatedMeta
-                ? applySyncedMetadata(nextData, result.syncResult.updatedMeta)
-                : nextData);
-            cloudBaseDataRef.current = syncedNext;
+
+const persistTenantData = useCallback(
+  (nextData, tenant = organization) => {
+    const save = saveQueueRef.current
+      .catch(() => undefined)
+      .then(() =>
+        saveData(nextData, tenant, revisionRef.current, {
+          offlineKey: offlineKeyRef.current,
+          localOnly: offlineOnlyRef.current,
+          cloudData: cloudBaseDataRef.current,
+        }),
+      )
+      .then((result) => {
+        const fullyReconciled =
+          result.localSuccess &&
+          result.syncResult.success === true &&
+          result.syncResult.reconciled === true &&
+          Boolean(result.syncedData);
+
+        if (fullyReconciled) {
+          revisionRef.current = result.revision;
+
+          // Only use the authoritative server state returned after reconciliation.
+          const reconciledData = result.syncedData;
+
+          if (reconciledData) {
+            cloudBaseDataRef.current = reconciledData;
+
+            // Apply authoritative metadata to the current UI data without
+            // replacing newer edits made while this save was in progress.
             if (result.syncResult.updatedMeta) {
               setAppData(
                 applySyncedMetadata(
@@ -595,13 +799,20 @@ export default function App() {
               );
             }
           }
-          return result;
-        });
-      saveQueueRef.current = save.catch(() => undefined);
-      return save;
-    },
-    [organization, setAppData],
-  );
+        }
+
+        // If reconciliation failed, do not advance the cloud baseline,
+        // revision, or current application data.
+        return result;
+      });
+
+    saveQueueRef.current = save.catch(() => undefined);
+
+    return save;
+  },
+  [organization, setAppData],
+);
+
 
   const syncOrRefresh = useCallback(async () => {
     if (
@@ -635,7 +846,7 @@ export default function App() {
 
       if (currentStatus === "pending" || currentStatus === "error") {
         const result = await persistTenantData(dataRef.current);
-        if (!result.localSuccess || !result.syncResult.success) {
+        if (!result.localSuccess || !result.syncResult.success || result.syncResult.reconciled !== true) {
           const conflict = result.syncResult.conflict;
           setAppSyncStatus(
             !result.localSuccess ? "error" : conflict ? "conflict" : "pending",
@@ -652,7 +863,10 @@ export default function App() {
           );
           return;
         }
-        if (inFlightSavesRef.current === 0) {
+        if (
+          inFlightSavesRef.current === 0 &&
+          result.syncResult.reconciled === true
+        ) {
           setAppSyncStatus("synced");
         }
         return;
@@ -714,20 +928,48 @@ export default function App() {
       const currentStatus = syncStatusRef.current;
       if (
         currentStatus === "migration_required" ||
-        currentStatus === "legacy_conflict"
+        currentStatus === "legacy_conflict" ||
+        currentStatus === "conflict"
       ) {
         showToast(
           "Company records are locked until the pending data is reconciled.",
           "warn",
         );
-        return;
+        return false;
       }
 
       const prev = dataRef.current;
       const draft = updater(prev);
-      const withAudit = session
+      const shouldNotifyWorkspace =
+        organization?.productId &&
+        organization.productId !== PRODUCTS.water.id &&
+        ![
+          "Read Notifications",
+          "Cleared Notifications",
+          "Subscription expiry reminder",
+        ].includes(auditAction);
+      const notification = shouldNotifyWorkspace
+        ? {
+            id: uid(),
+            ts: new Date().toISOString(),
+            title: auditAction || "Workspace updated",
+            msg: auditDetail || "A workspace record was updated.",
+            read: false,
+            productId: organization.productId,
+          }
+        : null;
+      const draftWithNotifications = notification
         ? {
             ...draft,
+            notifications: [notification, ...(draft.notifications || [])].slice(
+              0,
+              100,
+            ),
+          }
+        : draft;
+      const withAudit = session
+        ? {
+            ...draftWithNotifications,
             auditLog: [
               {
                 id: uid(),
@@ -741,13 +983,13 @@ export default function App() {
               ...(draft.auditLog || []),
             ].slice(0, 999),
           }
-        : draft;
+        : draftWithNotifications;
 
       setAppData(withAudit);
       inFlightSavesRef.current += 1;
       setAppSyncStatus("saving");
 
-      persistTenantData(withAudit)
+      return persistTenantData(withAudit)
         .then((result) => {
           inFlightSavesRef.current = Math.max(0, inFlightSavesRef.current - 1);
           if (!result.localSuccess) {
@@ -756,9 +998,9 @@ export default function App() {
               `Could not save on this device: ${result.localError?.message || "storage write failed"}`,
               "warn",
             );
-            return;
+            return false;
           }
-          if (!result.syncResult.success) {
+          if (!result.syncResult.success || result.syncResult.reconciled !== true) {
             setAppSyncStatus(
               result.syncResult.conflict ? "conflict" : "pending",
             );
@@ -770,20 +1012,111 @@ export default function App() {
                 "warn",
               );
             }
-            return;
+            return true;
           }
           if (inFlightSavesRef.current === 0) {
             setAppSyncStatus("synced");
           }
+          return true;
         })
         .catch((error) => {
           inFlightSavesRef.current = Math.max(0, inFlightSavesRef.current - 1);
           setAppSyncStatus("pending");
           showToast(`Save failed: ${error.message}`, "warn");
+          return false;
         });
     },
-    [persistTenantData, session, setAppData, setAppSyncStatus, showToast],
+    [
+      organization?.productId,
+      persistTenantData,
+      session,
+      setAppData,
+      setAppSyncStatus,
+      showToast,
+    ],
   );
+
+  useEffect(() => {
+    if (!loaded || !session) {
+      schoolRegistrationSaveRef.current.clear();
+      return;
+    }
+
+    if (
+      organization?.productId !== PRODUCTS.school.id ||
+      !organization.id ||
+      ["migration_required", "legacy_conflict", "conflict"].includes(syncStatus)
+    ) {
+      return;
+    }
+
+    const storageKey = `${SCHOOL_REGISTRATION_CATEGORY_KEY}${organization.id}`;
+    const storedCategory = localStorage.getItem(storageKey);
+    const registeredCategory =
+      organization.schoolLevelCategory ||
+      storedCategory ||
+      dataRef.current.school.settings.category;
+
+    const categoryIsValid = PRODUCTS.school.categories.some(
+      (category) => category.id === registeredCategory,
+    );
+    if (!categoryIsValid) {
+      console.error("The active school category is invalid.");
+      return;
+    }
+
+    const allowedCategories =
+      dataRef.current.school.settings.allowedCategoriesByPlan;
+    const cloudSettings = cloudBaseDataRef.current?.school?.settings;
+    const categoryIsBound =
+      syncStatus === "synced" &&
+      cloudSettings?.category === registeredCategory &&
+      allowedCategories?.length === 1 &&
+      allowedCategories[0] === registeredCategory &&
+      cloudSettings.allowedCategoriesByPlan?.length === 1 &&
+      cloudSettings.allowedCategoriesByPlan[0] === registeredCategory;
+    if (categoryIsBound) {
+      if (storedCategory) {
+        localStorage.removeItem(storageKey);
+      }
+      return;
+    }
+    if (schoolRegistrationSaveRef.current.has(organization.id)) {
+      return;
+    }
+
+    schoolRegistrationSaveRef.current.add(organization.id);
+    void Promise.resolve(mutate(
+      (previous) => ({
+        ...previous,
+        school: {
+          ...previous.school,
+          settings: {
+            ...previous.school.settings,
+            category: registeredCategory,
+            allowedCategoriesByPlan: [registeredCategory],
+          },
+        },
+      }),
+      `Applied registered school level: ${registeredCategory}`,
+    )).then((savedLocally) => {
+      if (!savedLocally) console.error("Could not save the registered school category.");
+      schoolRegistrationSaveRef.current.delete(organization.id);
+    }).catch((error) => {
+      schoolRegistrationSaveRef.current.delete(organization.id);
+      console.error("Could not save the registered school category:", error);
+    });
+  }, [
+    data.school.settings.category,
+    data.school.settings.allowedCategoriesByPlan,
+    loaded,
+    mutate,
+    organization?.id,
+    organization?.productId,
+    organization?.schoolLevelCategory,
+    session,
+    syncStatus,
+  ]);
 
   useEffect(() => {
     if (
@@ -830,6 +1163,7 @@ export default function App() {
                   : `${organization.name} subscription expires in ${daysRemaining} day${daysRemaining === 1 ? "" : "s"} (${new Date(expiresAt).toLocaleDateString()}). Renew to avoid interruption.`,
               ts: new Date(now).toISOString(),
               read: false,
+              productId: organization.productId,
             },
             ...(previous.notifications || []),
           ],
@@ -853,6 +1187,8 @@ export default function App() {
     selectedProductId = workspaceProductId,
   ) => {
     try {
+      setChurchRoleAssignments([]);
+      setChurchRolesLoading(false);
       setAuthError("");
       const user = await signIn(email, password);
       handleWorkspaceProductChange(selectedProductId);
@@ -862,7 +1198,7 @@ export default function App() {
       if (
         profile?.userId === user.id &&
         profile.organization?.productId === selectedProductId &&
-        profile.pending
+        (profile.pending || profile.reconciliationPending)
       ) {
         setAuthUser(user);
         setOfflineRecoveryRequired(true);
@@ -880,25 +1216,36 @@ export default function App() {
     password,
     selectedProductId = workspaceProductId,
   ) => {
-    try {
-      setAuthError("");
-      const result = await signUp(email, password);
-      handleWorkspaceProductChange(selectedProductId);
-      if (result.user && result.session) {
-        offlineOnlyRef.current = false;
-        offlineKeyRef.current = null;
-        await activateUser(result.user, null, null, null, selectedProductId);
-      }
-      return Boolean(result.session);
-    } catch (error) {
-      setAuthError(error.message);
-      return false;
+    setAuthError("");
+    const result = await signUp(email, password);
+    if (!result.user) {
+      throw new Error("The account could not be created. Please try again.");
     }
+    if (
+      result.session &&
+      !result.user.email_confirmed_at &&
+      !result.user.confirmed_at
+    ) {
+      await signOut();
+      throw new Error(
+        "Supabase returned a session before email verification. Enable email confirmation in Supabase Auth before allowing registration.",
+      );
+    }
+    handleWorkspaceProductChange(selectedProductId);
+    if (result.session) {
+      offlineOnlyRef.current = false;
+      offlineKeyRef.current = null;
+      await activateUser(result.user, null, null, null, selectedProductId);
+    }
+    return Boolean(result.session);
   };
 
   const handleCreateOrganization = async (
     name,
+    firstName,
+    lastName,
     selectedProductId = workspaceProductId,
+    selectedSchoolCategory = "creche_to_shs",
   ) => {
     if (!authUser) {
       setAuthError("Sign in before creating a company workspace.");
@@ -906,9 +1253,39 @@ export default function App() {
     }
     try {
       setAuthError("");
-      const memberOrganization =
-        (await getOrganization(authUser.id, selectedProductId)) ||
+      const existingOrganization = await getOrganization(
+        authUser.id,
+        selectedProductId,
+      );
+      if (!existingOrganization) {
+        await updateWorkspaceOwnerName(firstName, lastName);
+      }
+      let memberOrganization =
+        existingOrganization ||
         (await createOrganization(name, authUser.id, selectedProductId));
+      if (selectedProductId === PRODUCTS.school.id) {
+        const category =
+          memberOrganization.schoolLevelCategory || selectedSchoolCategory;
+        memberOrganization = {
+          ...memberOrganization,
+          schoolLevelCategory: await registerSchoolWorkspaceCategory(
+            memberOrganization.id,
+            category,
+          ),
+        };
+      }
+      if (
+        !existingOrganization &&
+        selectedProductId === PRODUCTS.school.id &&
+        PRODUCTS.school.categories.some(
+          (category) => category.id === selectedSchoolCategory,
+        )
+      ) {
+        localStorage.setItem(
+          `${SCHOOL_REGISTRATION_CATEGORY_KEY}${memberOrganization.id}`,
+          selectedSchoolCategory,
+        );
+      }
       handleWorkspaceProductChange(selectedProductId);
       await activateUser(
         authUser,
@@ -1033,51 +1410,119 @@ export default function App() {
       };
       let targetOrganization = snapshot.organization;
 
-      if (navigator.onLine && authUser?.id === snapshot.userId && snapshot.pending) {
-        const syncResult = await syncToSupabase(
-          snapshot.data,
-          snapshot.organization,
-          snapshot.revision,
-          snapshot.cloudData,
-        );
-        if (syncResult.success) {
-          const syncedData = syncResult.updatedMeta
-            ? applySyncedMetadata(snapshot.data, syncResult.updatedMeta)
-            : snapshot.data;
-          await updateOfflineSnapshot(
-            snapshot.userId,
+      if (
+        navigator.onLine &&
+        authUser?.id === snapshot.userId &&
+        (snapshot.pending || snapshot.reconciliationPending)
+      ) {
+        if (snapshot.reconciliationPending) {
+          // This write was already accepted. Verify it; never resubmit it.
+          const recovered = await loadData(
             snapshot.organization,
-            syncedData,
-            syncResult.revision,
             snapshot.key,
-            false,
-            syncedData,
+            snapshot,
           );
+
           loadedOffline = {
-            data: syncedData,
-            revision: syncResult.revision,
-            syncStatus: "synced",
-            cloudData: syncedData,
+            data: recovered.data,
+            revision: recovered.revision,
+            syncStatus: recovered.syncStatus,
+            cloudData: recovered.cloudData,
           };
-          offlineOnlyRef.current = false;
-          setOfflineRecoveryRequired(false);
+
+          if (recovered.syncStatus === "synced") {
+            offlineOnlyRef.current = false;
+            setOfflineRecoveryRequired(false);
+          } else {
+            offlineOnlyRef.current = true;
+            setAuthError(
+              "The previously accepted cloud write could not yet be verified. Your encrypted local data is preserved and has not been resubmitted.",
+            );
+          }
+        } else {
+          // Ordinary pending data that has not previously been accepted.
+          const syncResult = await syncToSupabase(
+            snapshot.data,
+            snapshot.organization,
+            snapshot.revision,
+            snapshot.cloudData,
+          );
+
+          if (
+            syncResult.success &&
+            syncResult.reconciled === true &&
+            syncResult.syncedData
+          ) {
+            const syncedData = normalizeData(syncResult.syncedData);
+
+            await updateOfflineSnapshot(
+              snapshot.userId,
+              snapshot.organization,
+              syncedData,
+              syncResult.revision,
+              snapshot.key,
+              false,
+              syncedData,
+              false,
+              null,
+            );
+
+            loadedOffline = {
+              data: syncedData,
+              revision: syncResult.revision,
+              syncStatus: "synced",
+              cloudData: syncedData,
+            };
+
+            offlineOnlyRef.current = false;
+            setOfflineRecoveryRequired(false);
+          } else {
+            const acceptedButUnreconciled = Boolean(
+              syncResult.writeAccepted &&
+              syncResult.reconciled !== true,
+            );
+
+            if (acceptedButUnreconciled) {
+              await updateOfflineSnapshot(
+                snapshot.userId,
+                snapshot.organization,
+                snapshot.data,
+                snapshot.revision,
+                snapshot.key,
+                true,
+                snapshot.cloudData,
+                true,
+                snapshot.data,
+              );
+            }
+
+            offlineOnlyRef.current = true;
+
+            loadedOffline.syncStatus = syncResult.conflict
+              ? "conflict"
+              : "pending";
+
+            setAuthError(
+              syncResult.conflict
+                ? "Offline data was not uploaded because the cloud copy changed. Your encrypted local entries are preserved."
+                : "Offline data is restored locally but could not be fully synchronized. It remains preserved on this device.",
+            );
+          }
+        }
+
+        if (loadedOffline.syncStatus === "synced") {
           try {
             const refreshedOrg = await getOrganization(
               user.id,
               snapshot.organization.productId,
             );
-            if (refreshedOrg) targetOrganization = refreshedOrg;
+
+            if (refreshedOrg) {
+              targetOrganization = refreshedOrg;
+            }
           } catch {
-            // Fall back to snapshot organization if refresh fails
+            // Fall back to snapshot organization if refresh fails.
           }
-        } else {
-          offlineOnlyRef.current = true;
-          loadedOffline.syncStatus = syncResult.conflict ? "conflict" : "pending";
-          setAuthError(
-            syncResult.conflict
-              ? "Offline data was not uploaded because the cloud copy changed. Your encrypted local entries are preserved."
-              : "Offline data is restored locally but could not be synced. It remains on this device.",
-          );
         }
       } else {
         offlineOnlyRef.current = true;
@@ -1107,12 +1552,68 @@ export default function App() {
   };
 
   const handleRemoveOfflineAccess = async () => {
+    if (
+      !navigator.onLine ||
+      offlineOnlyRef.current ||
+      syncStatusRef.current !== "synced" ||
+      inFlightSavesRef.current > 0
+    ) {
+      showToast(
+        "Reconnect and sync all pending changes before removing offline access. Your encrypted offline copy has been kept.",
+        "warn",
+      );
+      return;
+    }
+
     if (!authUser || !organization) return;
+    let pendingChurchWrites;
+    try {
+      await saveQueueRef.current;
+      await flushChurchWriteOutbox();
+      pendingChurchWrites = await getChurchWriteQueueStatus(authUser.id);
+    } catch (error) {
+      console.error(
+        "Could not verify pending changes before removing offline access:",
+        error,
+      );
+      showToast(
+        "Offline access was kept because pending changes could not be verified as synced.",
+        "warn",
+      );
+      return;
+    }
+
+    if (pendingChurchWrites.pending > 0) {
+      showToast(
+        "Sync pending Church changes before removing offline access. Your encrypted offline copy has been kept.",
+        "warn",
+      );
+      return;
+    }
+
+    let loadedTenant;
+    try {
+      loadedTenant = await loadData(organization);
+    } catch (error) {
+      console.error("Could not verify cloud data before removing offline access:", error);
+      showToast(
+        "Offline access was kept because the latest cloud data could not be verified.",
+        "warn",
+      );
+      return;
+    }
+
+    if (loadedTenant.syncStatus !== "synced" || !loadedTenant.cloudData) {
+      showToast(
+        "Offline access was kept because the latest cloud data could not be verified.",
+        "warn",
+      );
+      return;
+    }
+
     await clearOfflineAccess(authUser.id);
-    await clearTenantCache(organization.id);
     offlineKeyRef.current = null;
     setOfflineProfile(null);
-    const loadedTenant = await loadData(organization);
     revisionRef.current = loadedTenant.revision;
     cloudBaseDataRef.current = loadedTenant.cloudData || null;
     setAppData(loadedTenant.data);
@@ -1122,14 +1623,29 @@ export default function App() {
 
   const handleLogout = async (offlinePin) => {
     const providedPin = typeof offlinePin === "string" ? offlinePin : null;
-    let syncWarning = "";
+    const syncWarnings = [];
+    if (authUser?.id) {
+      if (navigator.onLine) {
+        try {
+          await flushChurchWriteOutbox();
+        } catch (error) {
+          console.error("Could not sync church changes before sign-out:", error);
+        }
+      }
+      const pendingChurchWrites = await getChurchWriteQueueStatus(authUser.id);
+      if (pendingChurchWrites.pending > 0) {
+        syncWarnings.push(
+          `${pendingChurchWrites.pending} Church change${pendingChurchWrites.pending === 1 ? " is" : "s are"} still saved on this device and will retry after you sign in again with an internet connection.`,
+        );
+      }
+    }
     if (organization) {
       await saveQueueRef.current;
       let result;
-      if (
+      const hasEncryptedOfflineAccess =
         offlineProfile?.userId === organization.userId &&
-        offlineProfile.organization?.id === organization.id
-      ) {
+        offlineProfile.organization?.id === organization.id;
+      if (hasEncryptedOfflineAccess) {
         try {
           const key = providedPin
             ? (await unlockOfflineAccess(providedPin)).key
@@ -1152,11 +1668,49 @@ export default function App() {
           return false;
         }
       } else {
-        result = await saveData(dataRef.current, organization, revisionRef.current, {
-          offlineKey: offlineKeyRef.current,
-          localOnly: offlineOnlyRef.current,
-          cloudData: cloudBaseDataRef.current,
-        });
+        try {
+          result = await saveData(
+            dataRef.current,
+            organization,
+            revisionRef.current,
+            {
+              offlineKey: offlineKeyRef.current,
+              localOnly: offlineOnlyRef.current,
+              cloudData: cloudBaseDataRef.current,
+            },
+          );
+        } catch (error) {
+          setAppSyncStatus("pending");
+          let pendingSaved;
+          try {
+            pendingSaved = await hasPendingTenantCache(
+              organization.id,
+              dataRef.current,
+            );
+          } catch (storageError) {
+            showToast(
+              `Could not verify local pending data: ${storageError.message}. Stay signed in until the device storage is available.`,
+              "warn",
+            );
+            return false;
+          }
+          if (!pendingSaved) {
+            showToast(
+              `Could not save tenant changes before sign-out: ${error.message}`,
+              "warn",
+            );
+            return false;
+          }
+          result = {
+            localSuccess: true,
+            syncResult: {
+              success: false,
+              reconciled: false,
+              conflict: false,
+              error,
+            },
+          };
+        }
       }
       if (!result.localSuccess) {
         setAppSyncStatus("error");
@@ -1165,15 +1719,49 @@ export default function App() {
           "warn",
         );
         return false;
-      } else if (!result.syncResult.success) {
+      } else if (
+        !result.syncResult.success ||
+        result.syncResult.reconciled !== true
+      ) {
         setAppSyncStatus(result.syncResult.conflict ? "conflict" : "pending");
-        syncWarning =
-          "Signed out; some changes are not confirmed in the cloud.";
+        if (!hasEncryptedOfflineAccess) {
+          syncWarnings.push(
+            "Tenant changes are saved on this device but not confirmed in the cloud. They will retry when you sign in again with an internet connection.",
+          );
+        } else {
+          syncWarnings.push(
+            "Some tenant changes are not confirmed in the cloud; the encrypted offline copy is retained for recovery.",
+          );
+        }
+      }
+      if (!hasEncryptedOfflineAccess) {
+        try {
+          const fullySynced =
+            result.syncResult.success === true &&
+            result.syncResult.reconciled === true;
+          if (fullySynced) {
+            await clearTenantCache(organization.id);
+          } else if (
+            !(await hasPendingTenantCache(organization.id, dataRef.current))
+          ) {
+            showToast(
+              "Tenant changes could not be verified in local storage. Stay signed in so the only copy is not lost.",
+              "warn",
+            );
+            return false;
+          }
+        } catch (error) {
+          showToast(
+            `Local workspace data could not be cleared: ${error.message}`,
+            "warn",
+          );
+          return false;
+        }
       }
     }
     if (!offlineOnlyRef.current) {
       try {
-        await signOut();
+        await signOut({ allowPendingChurchWrites: true });
       } catch (error) {
         showToast(`Sign-out failed: ${error.message}`, "warn");
         return false;
@@ -1197,8 +1785,10 @@ export default function App() {
     offlineKeyRef.current = null;
     setPage("dashboard");
     showToast(
-      syncWarning || "Signed out successfully",
-      syncWarning ? "warn" : "ok",
+      syncWarnings.length > 0
+        ? `Signed out. ${syncWarnings.join(" ")}`
+        : "Signed out successfully",
+      syncWarnings.length > 0 ? "warn" : "ok",
     );
     return true;
   };
@@ -1207,10 +1797,11 @@ export default function App() {
     const currentStatus = syncStatusRef.current;
     if (
       currentStatus === "migration_required" ||
-      currentStatus === "legacy_conflict"
+      currentStatus === "legacy_conflict" ||
+      currentStatus === "conflict"
     ) {
       showToast(
-        "Company records are locked until the owner imports the verified legacy document.",
+        "Company records are locked until the pending data is reconciled.",
         "warn",
       );
       return;
@@ -1302,7 +1893,10 @@ export default function App() {
       return;
     }
     try {
-      const remote = await refreshData(organization);
+      const remote = await refreshData(organization, {
+        allowReplacePendingLocal: true,
+        offlineKey: offlineKeyRef.current,
+      });
       if (!remote.success) {
         showToast(
           `Cloud data could not be loaded: ${remote.error?.message || "refresh failed"}`,
@@ -1390,6 +1984,14 @@ export default function App() {
         error={authError}
         workspaceRequired={Boolean(authUser) && !offlineRecoveryRequired}
         companyName={organization?.name || ""}
+        schoolCategoryLabel={
+          organization?.productId === PRODUCTS.school.id
+            ? PRODUCTS.school.categories.find(
+                (category) =>
+                  category.id === organization.schoolLevelCategory,
+              )?.label || ""
+            : ""
+        }
         organizationId={organization?.id || null}
         organizationRole={organization?.role || null}
         subscriptionStatus={organization?.subscriptionStatus || null}
@@ -1416,6 +2018,40 @@ export default function App() {
         Loading company data…
       </div>
     );
+
+    } else if (
+        organization?.productId === PRODUCTS.church?.id &&
+        session.role !== "owner" &&
+        churchRolesLoading
+      ) {
+        screen = (
+          <div className="min-h-screen flex items-center justify-center bg-[#0B3B45] p-6 text-white">
+            <p className="text-sm text-[#D0E1DF]">
+              Loading Church access…
+            </p>
+          </div>
+        );
+    } else if (
+      organization?.productId === PRODUCTS.church?.id &&
+      session.role !== "owner" &&
+      churchRoleAssignments.length === 0
+    ) {
+      screen = (
+        <div className="min-h-screen flex items-center justify-center bg-[#0B3B45] p-6 text-white">
+          <div className="max-w-md text-center">
+            <h2 className="text-xl font-semibold mb-3">
+              Church Access Not Linked
+            </h2>
+
+            <p className="text-sm text-[#D0E1DF]">
+              Your account does not have a linked Church membership
+              or an assigned Church administrative role.
+              Please contact your Church administrator.
+            </p>
+          </div>
+        </div>
+      );
+
   } else {
     const isCurrentProductPage =
       isProductPage(page) && page === organization.productId;
@@ -1429,6 +2065,14 @@ export default function App() {
       (page === PRODUCTS.electricalShop.id ||
         page === "terms" ||
         (page === "audit" && session.role === "owner"));
+    const isSchoolSubPage =
+      organization.productId === PRODUCTS.school?.id &&
+      (page.startsWith("school:") ||
+        page === "terms" ||
+        (page === "audit" && session.role === "owner"));
+    const isChurchSubPage =
+      organization.productId === PRODUCTS.church?.id &&
+      (page.startsWith("church:") || page === "terms");
 
     const activePage =
       organization.productId === PRODUCTS.supermarket.id
@@ -1439,6 +2083,14 @@ export default function App() {
           ? isElectricalSubPage
             ? page
             : PRODUCTS.electricalShop.id
+        : organization.productId === PRODUCTS.school?.id
+          ? isSchoolSubPage
+            ? page
+            : resolveGuardedSchoolRoute(page, session.role)
+        : organization.productId === PRODUCTS.church?.id
+          ? isChurchSubPage
+            ? resolveGuardedChurchRoute(page, churchRoleContext)
+            : resolveGuardedChurchRoute(page, churchRoleContext)
           : isCurrentProductPage
             ? page
             : hasPermission(session.role, page)
@@ -1455,6 +2107,7 @@ export default function App() {
               setMobileNavOpen(false);
             }}
             role={session.role}
+            churchRoleContext={churchRoleContext}
             productId={organization.productId}
             companyName={organization.name}
             onLogout={handleLogout}
@@ -1468,6 +2121,7 @@ export default function App() {
           <div className="flex-1 min-w-0">
             <TopBar
               session={session}
+              productId={organization.productId}
               online={online}
               supabaseConfigured={supabaseConfigured}
               syncStatus={syncStatus}
@@ -1484,184 +2138,54 @@ export default function App() {
               onRemoveOfflineAccess={handleRemoveOfflineAccess}
             />
             <main className="p-4 sm:p-6 max-w-6xl mx-auto">
-              {(syncStatus === "migration_required" ||
-                syncStatus === "legacy_conflict") && (
-                <div className="mb-5 rounded-xl border border-amber-300 bg-amber-50 p-4 text-sm text-amber-950">
-                  {syncStatus === "migration_required"
-                    ? "Legacy company data must be reviewed and imported by the owner before this workspace can be edited. Open Company Settings and use “Import verified legacy records” only after confirming the old document belongs to this company."
-                    : "This device has pending data from the previous whole-document sync model. It cannot be safely merged automatically. Download a backup, then choose whether to keep the local copy for manual reconciliation or replace it with current cloud data."}
-                  <div className="mt-3 flex flex-wrap gap-2">
-                    <button
-                      type="button"
-                      onClick={handleDownloadPendingTenantCache}
-                      className="rounded-lg border border-amber-700 px-3 py-2 font-semibold"
-                    >
-                      Download pending device data
-                    </button>
-                    {syncStatus === "legacy_conflict" &&
-                      (confirmLegacyReplace ? (
-                        <>
-                          <button
-                            type="button"
-                            onClick={handleUseCloudAfterLegacyConflict}
-                            className="rounded-lg bg-amber-800 px-3 py-2 font-semibold text-white"
-                          >
-                            Confirm replace with cloud data
-                          </button>
-                          <button
-                            type="button"
-                            onClick={() => setConfirmLegacyReplace(false)}
-                            className="rounded-lg border border-amber-700 px-3 py-2 font-semibold"
-                          >
-                            Cancel
-                          </button>
-                        </>
-                      ) : (
-                        <button
-                          type="button"
-                          onClick={() => setConfirmLegacyReplace(true)}
-                          className="rounded-lg border border-amber-700 px-3 py-2 font-semibold"
-                        >
-                          Replace with cloud data
-                        </button>
-                      ))}
-                  </div>
+              {churchWriteQueue.pending > 0 && (
+                <div
+                  className="mb-4 rounded-lg border border-amber-300 bg-amber-50 px-4 py-3 text-sm text-amber-950 dark:border-amber-700 dark:bg-amber-950 dark:text-amber-100"
+                  role="status"
+                  aria-live="polite"
+                >
+                  {churchWriteQueue.pending} church change
+                  {churchWriteQueue.pending === 1 ? "" : "s"} waiting to sync.
+                  {churchWriteQueue.blocked > 0
+                    ? " Some could not be applied; they remain saved on this device. Check access and reconnect."
+                    : online
+                      ? " Sync will retry automatically."
+                      : " They will sync when the connection returns."}
+                  <button
+                    type="button"
+                    className="ml-2 underline underline-offset-2 disabled:opacity-50"
+                    disabled={!online}
+                    onClick={() => {
+                      flushChurchWriteOutbox().catch((error) => {
+                        console.error("Could not retry queued church writes:", error);
+                        showToast("Church changes remain saved locally; sync could not be retried.", "warn");
+                      });
+                    }}
+                  >
+                    Retry
+                  </button>
                 </div>
               )}
-              <WorkspacePageBoundary key={activePage}>
-                <Suspense
-                  fallback={
-                    <div className="rounded-xl border border-[#DDE3DA] dark:border-[#24363D] bg-white dark:bg-[#132025] p-6 text-sm text-[#5B6B68] dark:text-[#9BB0AE]">
-                      Loading workspace...
-                    </div>
-                  }
-                >
-                  {activePage === "dashboard" &&
-                    hasPermission(session.role, "dashboard") && (
-                      <Dashboard
-                        data={data}
-                        mutate={mutate}
-                        session={session}
-                        showToast={showToast}
-                        darkMode={darkMode}
-                        toggleDarkMode={toggleDarkMode}
-                      />
-                    )}
-                  {activePage === "warehouse" &&
-                    hasPermission(session.role, "warehouse") && (
-                      <WarehouseModule
-                        data={data}
-                        mutate={mutate}
-                        session={session}
-                        showToast={showToast}
-                      />
-                    )}
-                  {activePage === "production" &&
-                    hasPermission(session.role, "production") && (
-                      <ProductionModule
-                        data={data}
-                        mutate={mutate}
-                        session={session}
-                        showToast={showToast}
-                      />
-                    )}
-                  {activePage === "sales" &&
-                    hasPermission(session.role, "sales") && (
-                      <SalesModule
-                        data={data}
-                        mutate={mutate}
-                        session={session}
-                        showToast={showToast}
-                      />
-                    )}
-                  {activePage === "reports" &&
-                    hasPermission(session.role, "reports") && (
-                      <ReportsModule
-                        data={data}
-                        mutate={mutate}
-                        session={session}
-                        showToast={showToast}
-                      />
-                    )}
-                  {activePage === "admin" &&
-                    hasPermission(session.role, "admin") && (
-                      <AdminManagementModule
-                        data={data}
-                        mutate={mutate}
-                        showToast={showToast}
-                        organization={organization}
-                        syncStatus={syncStatus}
-                        onSaveBusinessDetails={handleSaveBusinessDetails}
-                        onLegacyBackfillComplete={handleLegacyBackfillComplete}
-                        onDownloadPendingTenantCache={
-                          handleDownloadPendingTenantCache
-                        }
-                      />
-                    )}
-                  {activePage === "audit" &&
-                    hasPermission(session.role, "audit") && (
-                      <AuditLog data={data} mutate={mutate} showToast={showToast} />
-                    )}
-                  {activePage === "overall-report" &&
-                    session.role === "owner" && (
-                      <OverallGeneralReportView
-                        data={data}
-                        organization={organization}
-                        session={session}
-                      />
-                    )}
-                  {activePage === "terms" && (
-                    <TermsAndPolicy companyName={organization.name} />
-                  )}
-                  {organization.productId === PRODUCTS.electricalShop.id &&
-                  (activePage === PRODUCTS.electricalShop.id ||
-                    activePage.startsWith("electrical:")) && (
-                    <ElectricalShopDashboard
-                      data={data}
-                      mutate={mutate}
-                      session={session}
-                      organization={organization}
-                      syncStatus={syncStatus}
-                      activeSection={
-                        activePage.startsWith("electrical:")
-                          ? activePage.replace("electrical:", "")
-                          : undefined
-                      }
-                      onSectionChange={(sec) => handlePageChange(`electrical:${sec}`)}
-                      onSaveBusinessDetails={handleSaveBusinessDetails}
-                      showToast={showToast}
-                    />
-                  )}
-                  {organization.productId === PRODUCTS.supermarket.id &&
-                  activePage.startsWith("supermarket:") && (
-                    <SupermarketDashboard
-                      data={data}
-                      mutate={mutate}
-                      session={session}
-                      organization={organization}
-                      syncStatus={syncStatus}
-                      activeSection={activePage.replace("supermarket:", "")}
-                      onSectionChange={(sec) => handlePageChange(`supermarket:${sec}`)}
-                      onSaveBusinessDetails={handleSaveBusinessDetails}
-                      showToast={showToast}
-                    />
-                  )}
-                  {organization.productId === PRODUCTS.pharmacy.id &&
-                  activePage.startsWith("pharmacy:") && (
-                    <PharmacyDashboard
-                      data={data}
-                      mutate={mutate}
-                      session={session}
-                      organization={organization}
-                      syncStatus={syncStatus}
-                      activeSection={activePage.replace("pharmacy:", "")}
-                      onSaveBusinessDetails={handleSaveBusinessDetails}
-                      showToast={showToast}
-                    />
-                  )}
-                </Suspense>
-              </WorkspacePageBoundary>
-            </main>
+              <WorkspaceRenderer
+                activePage={activePage}
+                session={session}
+                organization={organization}
+                churchRoleContext={churchRoleContext}
+                data={data}
+                mutate={mutate}
+                showToast={showToast}
+                darkMode={darkMode}
+                toggleDarkMode={toggleDarkMode}
+                syncStatus={syncStatus}
+                confirmLegacyReplace={confirmLegacyReplace}
+                setConfirmLegacyReplace={setConfirmLegacyReplace}
+                handlePageChange={handlePageChange}
+                handleSaveBusinessDetails={handleSaveBusinessDetails}
+                handleLegacyBackfillComplete={handleLegacyBackfillComplete}
+                handleDownloadPendingTenantCache={handleDownloadPendingTenantCache}
+                handleUseCloudAfterLegacyConflict={handleUseCloudAfterLegacyConflict}
+              />
+          </main>
           </div>
         </div>
 
