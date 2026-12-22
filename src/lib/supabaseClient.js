@@ -1558,6 +1558,7 @@ const RECORD_COLLECTIONS = [
   "auditLog",
   "notifications",
   "machines",
+  "materialDispositions",
   "productCatalog",
   "productInventory",
   "schoolTerms",
@@ -1832,6 +1833,12 @@ export function applySyncedMetadata(data, updatedMeta) {
   return next;
 }
 
+function normalizeComparableRecord(record) {
+  const cleaned = withoutSyncMetadata(record);
+  if (cleaned == null || typeof cleaned !== "object") return cleaned;
+  return JSON.parse(JSON.stringify(cleaned));
+}
+
 export function buildOrganizationRecordChanges(
   previousData,
   nextData,
@@ -1863,16 +1870,18 @@ export function buildOrganizationRecordChanges(
     }
 
     for (const [id, item] of newById) {
-      if (JSON.stringify(oldById.get(id)) !== JSON.stringify(item)) {
-        const recordData = { ...item };
-        delete recordData.createdByUserId;
-        delete recordData.recordUpdatedAt;
+      const prevItem = oldById.get(id);
+      if (
+        stableJson(normalizeComparableRecord(prevItem)) !==
+        stableJson(normalizeComparableRecord(item))
+      ) {
+        const recordData = normalizeComparableRecord(item);
         changes.push({
           operation: "upsert",
           collection,
           id,
           data: recordData,
-          expectedUpdatedAt: oldById.get(id)?.recordUpdatedAt || null,
+          expectedUpdatedAt: prevItem?.recordUpdatedAt || null,
         });
       }
     }
@@ -1912,25 +1921,28 @@ export function buildOrganizationRecordChanges(
   }
 
   if (
-    includeSettings ||
-    JSON.stringify(previousSettings) !== JSON.stringify(nextSettings)
+    isOwner &&
+    (includeSettings ||
+      stableJson(normalizeComparableRecord(previousSettings)) !==
+        stableJson(normalizeComparableRecord(nextSettings)))
   ) {
     changes.push({
       operation: "upsert",
       collection: "organizationSettings",
       id: "main",
-      data: nextSettings,
-      expectedUpdatedAt:
-        previous.organizationSettingsRecordUpdatedAt || null,
+      data: normalizeComparableRecord(nextSettings),
+      expectedUpdatedAt: previous.organizationSettingsRecordUpdatedAt || null,
     });
   }
 
   if (
-    JSON.stringify(previous.school?.settings || {}) !==
-    JSON.stringify(nextData?.school?.settings || {})
+    stableJson(normalizeComparableRecord(previous.school?.settings || {})) !==
+    stableJson(normalizeComparableRecord(nextData?.school?.settings || {}))
   ) {
-    const schoolSettings = { ...nextData.school.settings };
-    delete schoolSettings.id;
+    const schoolSettings = normalizeComparableRecord(nextData.school.settings);
+    if (schoolSettings && typeof schoolSettings === "object") {
+      delete schoolSettings.id;
+    }
     changes.push({
       operation: "upsert",
       collection: "schoolSettings",
@@ -1995,19 +2007,34 @@ export function verifyOrganizationRecordChanges(
     return false;
   }
 
+  const productInventoryKey = PRODUCT_INVENTORY_SETTINGS[productId];
+
   for (const change of changes) {
     if (change.collection === "organizationSettings") {
+      const remoteSettingsObj = { ...(remoteData.settings || {}) };
+      if (productInventoryKey) {
+        delete remoteSettingsObj[productInventoryKey];
+      }
+
       const remoteSettings = {
         businessDetails: remoteData.businessDetails || {},
-        settings: remoteData.settings || {},
+        settings: remoteSettingsObj,
         expenseCategories: remoteData.expenseCategories || [],
         rollTypes: remoteData.rollTypes || [],
         bagTypes: remoteData.bagTypes || [],
       };
 
-      if (
-        stableJson(remoteSettings) !== stableJson(change.data)
-      ) {
+      const expectedSettings = normalizeComparableRecord(change.data);
+      const actualSettings = normalizeComparableRecord(remoteSettings);
+
+      if (stableJson(actualSettings) !== stableJson(expectedSettings)) {
+        console.warn("[sync-verify-mismatch]", {
+          collection: change.collection,
+          operation: change.operation,
+          id: change.id,
+          expected: expectedSettings,
+          actual: actualSettings,
+        });
         return false;
       }
 
@@ -2017,10 +2044,18 @@ export function verifyOrganizationRecordChanges(
     if (change.collection === "schoolSettings") {
       const remoteSchoolSettings = { ...(remoteData.school?.settings || {}) };
       delete remoteSchoolSettings.id;
-      if (
-        stableJson(remoteSchoolSettings) !==
-        stableJson(change.data)
-      ) {
+
+      const expectedSchoolSettings = normalizeComparableRecord(change.data);
+      const actualSchoolSettings = normalizeComparableRecord(remoteSchoolSettings);
+
+      if (stableJson(actualSchoolSettings) !== stableJson(expectedSchoolSettings)) {
+        console.warn("[sync-verify-mismatch]", {
+          collection: change.collection,
+          operation: change.operation,
+          id: change.id,
+          expected: expectedSchoolSettings,
+          actual: actualSchoolSettings,
+        });
         return false;
       }
       continue;
@@ -2035,20 +2070,48 @@ export function verifyOrganizationRecordChanges(
       );
 
       if (change.operation === "delete") {
-        if (remoteMachine) return false;
+        if (remoteMachine) {
+          console.warn("[sync-verify-mismatch]", {
+            collection: change.collection,
+            operation: change.operation,
+            id: change.id,
+            expected: null,
+            actual: {
+              id: remoteMachine[1]?.id || remoteMachine[0],
+              name: remoteMachine[0],
+            },
+          });
+          return false;
+        }
         continue;
       }
 
-      if (!remoteMachine) return false;
+      if (!remoteMachine) {
+        console.warn("[sync-verify-mismatch]", {
+          collection: change.collection,
+          operation: change.operation,
+          id: change.id,
+          expected: normalizeComparableRecord(change.data),
+          actual: null,
+        });
+        return false;
+      }
 
       const [machineName, metadata] = remoteMachine;
+      const actualMachine = normalizeComparableRecord({
+        id: metadata.id || machineName,
+        name: machineName,
+      });
+      const expectedMachine = normalizeComparableRecord(change.data);
 
-      if (
-        stableJson({
-          id: metadata.id || machineName,
-          name: machineName,
-        }) !== stableJson(withoutSyncMetadata(change.data))
-      ) {
+      if (stableJson(actualMachine) !== stableJson(expectedMachine)) {
+        console.warn("[sync-verify-mismatch]", {
+          collection: change.collection,
+          operation: change.operation,
+          id: change.id,
+          expected: expectedMachine,
+          actual: actualMachine,
+        });
         return false;
       }
 
@@ -2066,16 +2129,41 @@ export function verifyOrganizationRecordChanges(
     );
 
     if (change.operation === "delete") {
-      if (remoteItem) return false;
+      if (remoteItem) {
+        console.warn("[sync-verify-mismatch]", {
+          collection: change.collection,
+          operation: change.operation,
+          id: change.id,
+          expected: null,
+          actual: normalizeComparableRecord(remoteItem),
+        });
+        return false;
+      }
       continue;
     }
 
-    if (!remoteItem) return false;
+    if (!remoteItem) {
+      console.warn("[sync-verify-mismatch]", {
+        collection: change.collection,
+        operation: change.operation,
+        id: change.id,
+        expected: normalizeComparableRecord(change.data),
+        actual: null,
+      });
+      return false;
+    }
 
-    if (
-      stableJson(withoutSyncMetadata(remoteItem)) !==
-      stableJson(change.data)
-    ) {
+    const expectedNormalized = normalizeComparableRecord(change.data);
+    const actualNormalized = normalizeComparableRecord(remoteItem);
+
+    if (stableJson(actualNormalized) !== stableJson(expectedNormalized)) {
+      console.warn("[sync-verify-mismatch]", {
+        collection: change.collection,
+        operation: change.operation,
+        id: change.id,
+        expected: expectedNormalized,
+        actual: actualNormalized,
+      });
       return false;
     }
   }
@@ -2144,6 +2232,18 @@ export async function fetchFromSupabase(organization) {
       if (row.collection === "organizationSettings") {
         if (row.data && typeof row.data === "object" && !Array.isArray(row.data)) {
           Object.assign(tenantData, row.data);
+        }
+        // Inside fetchFromSupabase() when row.collection === "organizationSettings"
+        const prevBagTypes = Array.isArray(tenantData.bagTypes) ? tenantData.bagTypes : [];
+        const prevRollTypes = Array.isArray(tenantData.rollTypes) ? tenantData.rollTypes : [];
+        if (row.data && typeof row.data === "object" && !Array.isArray(row.data)) {
+          Object.assign(tenantData, row.data);
+        }
+        if (!Array.isArray(tenantData.bagTypes) || (tenantData.bagTypes.length === 0 && prevBagTypes.length > 0)) {
+          tenantData.bagTypes = prevBagTypes;
+        }
+        if (!Array.isArray(tenantData.rollTypes) || (tenantData.rollTypes.length === 0 && prevRollTypes.length > 0)) {
+          tenantData.rollTypes = prevRollTypes;
         }
 
         // Database metadata must remain authoritative.

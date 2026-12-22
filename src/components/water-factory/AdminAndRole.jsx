@@ -7,19 +7,27 @@ import {
   Copy,
   Check,
   AlertTriangle,
+  Lock,
 } from "lucide-react";
 import { createOrganizationInvite } from "../../lib/supabaseClient";
 
 const MIGRATION_LOCKED_MSG =
   "Import verified legacy records before changing company data.";
+const OWNER_ONLY_MSG = "Only the organization owner can access or change these settings.";
+
+function normalizeRole(role) {
+  return String(role || "").trim().toLowerCase();
+}
 
 const PricingSetupCard = memo(function PricingSetupCard({
   pricePerBag,
   isMigrationLocked,
+  isOwner,
   mutate,
   showToast,
 }) {
   const [unitPrice, setUnitPrice] = useState(pricePerBag ?? "");
+  const canEdit = isOwner && !isMigrationLocked;
 
   useEffect(() => {
     setUnitPrice(pricePerBag ?? "");
@@ -27,6 +35,10 @@ const PricingSetupCard = memo(function PricingSetupCard({
 
   const handleUpdatePrice = (e) => {
     e.preventDefault();
+    if (!isOwner) {
+      showToast(OWNER_ONLY_MSG, "warn");
+      return;
+    }
     if (isMigrationLocked) {
       showToast(MIGRATION_LOCKED_MSG, "warn");
       return;
@@ -82,14 +94,14 @@ const PricingSetupCard = memo(function PricingSetupCard({
           step="0.01"
           value={unitPrice}
           onChange={(e) => setUnitPrice(e.target.value)}
-          disabled={isMigrationLocked}
+          disabled={!canEdit}
           className="inp mt-1 disabled:opacity-60"
           required
         />
       </div>
       <button
         type="submit"
-        disabled={isMigrationLocked}
+        disabled={!canEdit}
         className="btn-primary w-full disabled:opacity-50"
       >
         Update Bag Price
@@ -101,6 +113,7 @@ const PricingSetupCard = memo(function PricingSetupCard({
 const BusinessDetailsCard = memo(function BusinessDetailsCard({
   businessDetails,
   isMigrationLocked,
+  isOwner,
   onSaveBusinessDetails,
   showToast,
 }) {
@@ -109,6 +122,7 @@ const BusinessDetailsCard = memo(function BusinessDetailsCard({
   const [bizPhone, setBizPhone] = useState(businessDetails?.phone || "");
   const [bizAddress, setBizAddress] = useState(businessDetails?.address || "");
   const [bizTin, setBizTin] = useState(businessDetails?.tin || "");
+  const canEdit = isOwner && !isMigrationLocked && !bizBusy;
 
   useEffect(() => {
     setBizName(businessDetails?.name || "");
@@ -125,6 +139,10 @@ const BusinessDetailsCard = memo(function BusinessDetailsCard({
   const handleUpdateBusiness = async (e) => {
     e.preventDefault();
     if (bizBusy) return;
+    if (!isOwner) {
+      showToast(OWNER_ONLY_MSG, "warn");
+      return;
+    }
     if (isMigrationLocked) {
       showToast(MIGRATION_LOCKED_MSG, "warn");
       return;
@@ -139,7 +157,6 @@ const BusinessDetailsCard = memo(function BusinessDetailsCard({
     setBizBusy(true);
     try {
       if (typeof onSaveBusinessDetails === "function") {
-        // App.jsx handles success/error toasts internally
         await onSaveBusinessDetails({
           name: cleanName,
           phone: bizPhone.trim(),
@@ -165,7 +182,7 @@ const BusinessDetailsCard = memo(function BusinessDetailsCard({
       <div className="flex items-center gap-2 border-b dark:border-[#24363D] pb-2">
         <Building className="text-[#0B3B45] dark:text-[#6EE7B7]" size={18} />
         <p className="font-bold text-[#0B3B45] dark:text-gray-100">
-          Company &amp; GRA Details
+          Company & GRA Details
         </p>
       </div>
       <div className="grid grid-cols-2 gap-2">
@@ -177,7 +194,7 @@ const BusinessDetailsCard = memo(function BusinessDetailsCard({
             value={bizName}
             onChange={(e) => setBizName(e.target.value)}
             placeholder="Company Name"
-            disabled={isMigrationLocked || bizBusy}
+            disabled={!canEdit}
             className="inp mt-1 disabled:opacity-60"
             required
           />
@@ -190,7 +207,7 @@ const BusinessDetailsCard = memo(function BusinessDetailsCard({
             value={bizPhone}
             onChange={(e) => setBizPhone(e.target.value)}
             placeholder="Phone"
-            disabled={isMigrationLocked || bizBusy}
+            disabled={!canEdit}
             className="inp mt-1 disabled:opacity-60"
           />
         </div>
@@ -204,7 +221,7 @@ const BusinessDetailsCard = memo(function BusinessDetailsCard({
             value={bizAddress}
             onChange={(e) => setBizAddress(e.target.value)}
             placeholder="Location"
-            disabled={isMigrationLocked || bizBusy}
+            disabled={!canEdit}
             className="inp mt-1 disabled:opacity-60"
           />
         </div>
@@ -216,14 +233,14 @@ const BusinessDetailsCard = memo(function BusinessDetailsCard({
             value={bizTin}
             onChange={(e) => setBizTin(e.target.value)}
             placeholder="TIN"
-            disabled={isMigrationLocked || bizBusy}
+            disabled={!canEdit}
             className="inp mt-1 disabled:opacity-60"
           />
         </div>
       </div>
       <button
         type="submit"
-        disabled={bizBusy || isMigrationLocked}
+        disabled={!canEdit}
         className="btn-primary w-full disabled:opacity-50"
       >
         {bizBusy ? "Saving..." : "Save Business Info"}
@@ -337,8 +354,9 @@ const InviteMemberCard = memo(function InviteMemberCard({
   const [inviteEmail, setInviteEmail] = useState("");
   const [inviteRole, setInviteRole] = useState("manager");
   const [inviteCode, setInviteCode] = useState("");
+  const [recentInvites, setRecentInvites] = useState([]);
   const [inviteBusy, setInviteBusy] = useState(false);
-  const [copied, setCopied] = useState(false);
+  const [copiedId, setCopiedId] = useState("");
 
   const handleCreateInvite = async (e) => {
     e.preventDefault();
@@ -360,7 +378,7 @@ const InviteMemberCard = memo(function InviteMemberCard({
     }
 
     setInviteCode("");
-    setCopied(false);
+    setCopiedId("");
     setInviteBusy(true);
     try {
       const code = await createOrganizationInvite(
@@ -368,9 +386,23 @@ const InviteMemberCard = memo(function InviteMemberCard({
         cleanEmail,
         inviteRole,
       );
-      setInviteCode(code || "");
+      const resolvedCode = code || "";
+      setInviteCode(resolvedCode);
+      setRecentInvites((prev) => [
+        {
+          id: `${cleanEmail}-${Date.now()}`,
+          email: cleanEmail,
+          role: inviteRole,
+          code: resolvedCode,
+          createdAt: new Date().toLocaleTimeString([], {
+            hour: "2-digit",
+            minute: "2-digit",
+          }),
+        },
+        ...prev,
+      ]);
       setInviteEmail("");
-      showToast("Invite created. Share the code with the invited user.");
+      showToast(`Invite created for ${cleanEmail} (${inviteRole}).`);
     } catch (error) {
       showToast(
         `Invite could not be created: ${error?.message || "Unknown error"}`,
@@ -381,14 +413,14 @@ const InviteMemberCard = memo(function InviteMemberCard({
     }
   };
 
-  const handleCopyInvite = async () => {
-    if (!inviteCode) return;
+  const handleCopyInvite = async (id, code) => {
+    if (!code) return;
     try {
       if (navigator?.clipboard?.writeText) {
-        await navigator.clipboard.writeText(inviteCode);
-        setCopied(true);
+        await navigator.clipboard.writeText(code);
+        setCopiedId(id);
         showToast("Invite code copied to clipboard.");
-        setTimeout(() => setCopied(false), 2000);
+        setTimeout(() => setCopiedId(""), 2000);
       } else {
         showToast("Copy is unavailable in this browser. Select the code manually.", "warn");
       }
@@ -446,12 +478,46 @@ const InviteMemberCard = memo(function InviteMemberCard({
           </p>
           <button
             type="button"
-            onClick={handleCopyInvite}
+            onClick={() => handleCopyInvite("latest", inviteCode)}
             className="shrink-0 inline-flex items-center gap-1 rounded-lg border border-[#DDE3DA] dark:border-[#24363D] bg-white dark:bg-[#132025] px-2.5 py-1 text-xs font-semibold text-[#0B3B45] dark:text-gray-100 hover:bg-[#EAF3F1] dark:hover:bg-[#1E3138]"
           >
-            {copied ? <Check size={14} /> : <Copy size={14} />}
-            <span>{copied ? "Copied" : "Copy"}</span>
+            {copiedId === "latest" ? <Check size={14} /> : <Copy size={14} />}
+            <span>{copiedId === "latest" ? "Copied" : "Copy"}</span>
           </button>
+        </div>
+      )}
+      {recentInvites.length > 0 && (
+        <div className="space-y-1.5 pt-1">
+          <p className="text-[11px] font-semibold uppercase tracking-wider text-[#5B6B68] dark:text-[#9BB0AE]">
+            Created in this session
+          </p>
+          <div className="divide-y divide-[#EDEFEA] dark:divide-[#24363D] rounded-xl border border-[#DDE3DA] dark:border-[#24363D] overflow-hidden">
+            {recentInvites.map((inv) => (
+              <div
+                key={inv.id}
+                className="flex flex-wrap items-center justify-between gap-2 bg-[#F7F8F5] dark:bg-[#0B1417] px-3 py-2 text-xs"
+              >
+                <div className="min-w-0">
+                  <p className="font-semibold text-[#0B3B45] dark:text-gray-100 truncate">
+                    {inv.email}
+                  </p>
+                  <p className="text-[11px] text-[#5B6B68] dark:text-[#9BB0AE]">
+                    Role: <span className="font-semibold capitalize">{inv.role}</span> · {inv.createdAt}
+                  </p>
+                </div>
+                {inv.code && (
+                  <button
+                    type="button"
+                    onClick={() => handleCopyInvite(inv.id, inv.code)}
+                    className="inline-flex items-center gap-1 rounded-lg border border-[#DDE3DA] dark:border-[#24363D] bg-white dark:bg-[#132025] px-2 py-1 text-[11px] font-semibold text-[#0B3B45] dark:text-gray-100"
+                  >
+                    {copiedId === inv.id ? <Check size={12} /> : <Copy size={12} />}
+                    <span>{copiedId === inv.id ? "Copied" : "Copy"}</span>
+                  </button>
+                )}
+              </div>
+            ))}
+          </div>
         </div>
       )}
     </form>
@@ -461,11 +527,13 @@ const InviteMemberCard = memo(function InviteMemberCard({
 const ExpenseCategoriesCard = memo(function ExpenseCategoriesCard({
   categories,
   isMigrationLocked,
+  isOwner,
   mutate,
   showToast,
 }) {
   const [newCategory, setNewCategory] = useState("");
   const [confirmRemoveCat, setConfirmRemoveCat] = useState("");
+  const canEdit = isOwner && !isMigrationLocked;
 
   useEffect(() => {
     if (confirmRemoveCat && !categories.includes(confirmRemoveCat)) {
@@ -475,6 +543,10 @@ const ExpenseCategoriesCard = memo(function ExpenseCategoriesCard({
 
   const handleAddCategory = (e) => {
     e.preventDefault();
+    if (!isOwner) {
+      showToast(OWNER_ONLY_MSG, "warn");
+      return;
+    }
     if (isMigrationLocked) {
       showToast(MIGRATION_LOCKED_MSG, "warn");
       return;
@@ -514,6 +586,10 @@ const ExpenseCategoriesCard = memo(function ExpenseCategoriesCard({
 
   const handleRemoveCategory = useCallback(
     (cat) => {
+      if (!isOwner) {
+        showToast(OWNER_ONLY_MSG, "warn");
+        return;
+      }
       if (isMigrationLocked) {
         showToast(MIGRATION_LOCKED_MSG, "warn");
         return;
@@ -534,7 +610,7 @@ const ExpenseCategoriesCard = memo(function ExpenseCategoriesCard({
       setConfirmRemoveCat("");
       showToast("Category removed.");
     },
-    [isMigrationLocked, mutate, showToast],
+    [isOwner, isMigrationLocked, mutate, showToast],
   );
 
   return (
@@ -550,13 +626,13 @@ const ExpenseCategoriesCard = memo(function ExpenseCategoriesCard({
           value={newCategory}
           onChange={(e) => setNewCategory(e.target.value)}
           placeholder="New Expense Name"
-          disabled={isMigrationLocked}
+          disabled={!canEdit}
           className="inp disabled:opacity-60"
           required
         />
         <button
           type="submit"
-          disabled={isMigrationLocked}
+          disabled={!canEdit}
           className="btn-primary shrink-0 py-2 disabled:opacity-50"
         >
           Add
@@ -574,7 +650,7 @@ const ExpenseCategoriesCard = memo(function ExpenseCategoriesCard({
               <span className="inline-flex items-center gap-1">
                 <button
                   type="button"
-                  disabled={isMigrationLocked}
+                  disabled={!canEdit}
                   onClick={() => handleRemoveCategory(c)}
                   className="text-red-600 font-bold text-[10px] hover:underline disabled:opacity-50"
                 >
@@ -592,7 +668,7 @@ const ExpenseCategoriesCard = memo(function ExpenseCategoriesCard({
               <button
                 type="button"
                 aria-label={`Remove ${c}`}
-                disabled={isMigrationLocked}
+                disabled={!canEdit}
                 onClick={() => setConfirmRemoveCat(c)}
                 className="text-red-500 hover:text-red-700 font-bold text-xs disabled:opacity-40"
               >
@@ -611,6 +687,7 @@ export function AdminManagementModule({
   mutate,
   showToast,
   organization,
+  session,
   syncStatus,
   onSaveBusinessDetails,
   onLegacyBackfillComplete,
@@ -624,9 +701,24 @@ export function AdminManagementModule({
     [data?.expenseCategories],
   );
 
-  const isOwner = organization?.role === "owner";
+  const effectiveRole = normalizeRole(organization?.role || session?.role);
+  const isOwner = effectiveRole === "owner";
   const isMigrationLocked =
     syncStatus === "migration_required" || syncStatus === "legacy_conflict";
+
+  if (!isOwner) {
+    return (
+      <div className="bg-white dark:bg-[#132025] p-6 rounded-2xl border border-[#DDE3DA] dark:border-[#24363D] space-y-2">
+        <div className="flex items-center gap-2 text-[#0B3B45] dark:text-gray-100">
+          <Lock size={18} />
+          <h2 className="font-bold text-lg">Access restricted</h2>
+        </div>
+        <p className="text-sm text-[#5B6B68] dark:text-[#9BB0AE]">
+          {OWNER_ONLY_MSG}
+        </p>
+      </div>
+    );
+  }
 
   return (
     <div className="space-y-6">
@@ -643,6 +735,7 @@ export function AdminManagementModule({
         <PricingSetupCard
           pricePerBag={data?.settings?.pricePerBag}
           isMigrationLocked={isMigrationLocked}
+          isOwner={isOwner}
           mutate={mutate}
           showToast={showToast}
         />
@@ -650,12 +743,13 @@ export function AdminManagementModule({
         <BusinessDetailsCard
           businessDetails={data?.businessDetails}
           isMigrationLocked={isMigrationLocked}
+          isOwner={isOwner}
           onSaveBusinessDetails={onSaveBusinessDetails}
           showToast={showToast}
         />
       </div>
 
-      {isOwner && isMigrationLocked && (
+      {isMigrationLocked && (
         <LegacyMigrationSection
           syncStatus={syncStatus}
           onLegacyBackfillComplete={onLegacyBackfillComplete}
@@ -678,16 +772,15 @@ export function AdminManagementModule({
         </p>
       </div>
 
-      {isOwner && (
-        <InviteMemberCard
-          organizationId={organization?.id}
-          showToast={showToast}
-        />
-      )}
+      <InviteMemberCard
+        organizationId={organization?.id}
+        showToast={showToast}
+      />
 
       <ExpenseCategoriesCard
         categories={categories}
         isMigrationLocked={isMigrationLocked}
+        isOwner={isOwner}
         mutate={mutate}
         showToast={showToast}
       />

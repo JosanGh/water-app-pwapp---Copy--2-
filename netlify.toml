@@ -5,7 +5,7 @@
   NODE_VERSION = "20"
 
 [functions]
-  directory = "function"
+  directory = "netlify/functions"
   node_bundler = "esbuild"
 
 [[redirects]]

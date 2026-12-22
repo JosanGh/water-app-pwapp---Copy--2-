@@ -1,11 +1,13 @@
 import React, { useState, useEffect, useMemo } from "react";
-import { Plus, ArrowUp, ArrowDown, Pencil, Trash2, Check, X, Lock, Unlock, } from "lucide-react";
+import { Plus, ArrowUp, ArrowDown, Pencil, Trash2, Check, X, Lock, Unlock } from "lucide-react";
+import { supabase } from "../../lib/supabaseClient";
 import {
   uid,
   todayISO,
   fmt,
   computeManagerAcceptedRolls,
   computeManagerAcceptedBags,
+  getUserBagTypes,
 } from "../../lib/helpers";
 
 export function WarehouseModule({
@@ -13,9 +15,175 @@ export function WarehouseModule({
   mutate,
   session = {},
   showToast,
+  organizationId: organizationIdProp,
+  productId: productIdProp,
 }) {
   const isOwner = session?.role === "owner" || session?.role === "admin";
   const [tab, setTab] = useState(isOwner ? "roll-intake" : "roll-accept");
+
+  const mutateRef = React.useRef(mutate);
+  mutateRef.current = mutate;
+
+  const organizationId =
+    organizationIdProp ||
+    session?.organizationId ||
+    session?.organization_id ||
+    session?.orgId ||
+    session?.org_id ||
+    session?.organization?.id ||
+    session?.workspaceId ||
+    data?.organizationId ||
+    data?.organization_id ||
+    data?.meta?.organizationId ||
+    null;
+
+  const productId =
+    productIdProp ||
+    session?.productId ||
+    session?.product_id ||
+    data?.productId ||
+    data?.product_id ||
+    "water";
+
+  const [acceptanceEnabled, setAcceptanceEnabled] = useState(
+    Boolean(data?.settings?.warehouseAcceptanceEnabled),
+  );
+  const [savingAcceptance, setSavingAcceptance] = useState(false);
+
+  useEffect(() => {
+    setAcceptanceEnabled(Boolean(data?.settings?.warehouseAcceptanceEnabled));
+  }, [organizationId, data?.settings?.warehouseAcceptanceEnabled]);
+
+  useEffect(() => {
+    if (!supabase || !organizationId) return;
+    let active = true;
+
+    const syncOwnerSettingsFlag = (enabled, reasonTitle, reasonMsg) => {
+      if (!isOwner) return;
+      mutateRef.current?.(
+        (prev) => {
+          if (Boolean(prev?.settings?.warehouseAcceptanceEnabled) === enabled) {
+            return prev;
+          }
+          return {
+            ...prev,
+            settings: {
+              ...(prev?.settings || {}),
+              warehouseAcceptanceEnabled: enabled,
+            },
+          };
+        },
+        reasonTitle,
+        reasonMsg,
+      );
+    };
+
+    async function loadAcceptanceFlag() {
+      const { data: row, error } = await supabase
+        .from("warehouse_settings")
+        .select("warehouse_acceptance_enabled")
+        .eq("organization_id", organizationId)
+        .eq("product_id", productId)
+        .maybeSingle();
+
+      if (!active || error || !row) return;
+      const enabled = Boolean(row.warehouse_acceptance_enabled);
+      setAcceptanceEnabled(enabled);
+      syncOwnerSettingsFlag(
+        enabled,
+        "Synced Stock Acceptance",
+        `Loaded warehouse acceptance status: ${enabled ? "enabled" : "disabled"}`,
+      );
+    }
+
+    loadAcceptanceFlag();
+
+    const channel = supabase
+      .channel(`warehouse-acceptance-sync:${organizationId}:${productId}`)
+      .on(
+        "postgres_changes",
+        {
+          event: "*",
+          schema: "public",
+          table: "warehouse_settings",
+          filter: `organization_id=eq.${organizationId}`,
+        },
+        (payload) => {
+          if (payload?.new?.product_id && payload.new.product_id !== productId) {
+            return;
+          }
+          const next = Boolean(payload?.new?.warehouse_acceptance_enabled);
+          setAcceptanceEnabled(next);
+          syncOwnerSettingsFlag(
+            next,
+            "Synced Stock Acceptance",
+            `Updated warehouse acceptance status: ${next ? "enabled" : "disabled"}`,
+          );
+        },
+      )
+      .subscribe();
+
+    return () => {
+      active = false;
+      supabase.removeChannel(channel);
+    };
+  }, [organizationId, productId, isOwner]);
+
+  const toggleAcceptance = async () => {
+    if (!isOwner || savingAcceptance) return;
+    if (!supabase) {
+      showToast("Database client is not available.", "warn");
+      return;
+    }
+    if (!organizationId) {
+      showToast("Missing workspace ID; cannot save acceptance setting.", "warn");
+      return;
+    }
+
+    const next = !acceptanceEnabled;
+    setSavingAcceptance(true);
+
+    const { error } = await supabase
+      .from("warehouse_settings")
+      .upsert(
+        {
+          id: `${organizationId}:${productId}`,
+          organization_id: organizationId,
+          product_id: productId,
+          warehouse_acceptance_enabled: next,
+          updated_by: session?.name || "Owner",
+          updated_at: new Date().toISOString(),
+        },
+        { onConflict: "organization_id,product_id" },
+      );
+
+    setSavingAcceptance(false);
+
+    if (error) {
+      console.error("warehouse_settings upsert failed:", error);
+      showToast(`Failed to update acceptance setting: ${error.message}`, "warn");
+      return;
+    }
+
+    setAcceptanceEnabled(next);
+    mutateRef.current?.(
+      (prev) => ({
+        ...prev,
+        settings: {
+          ...(prev?.settings || {}),
+          warehouseAcceptanceEnabled: next,
+        },
+      }),
+      next ? "Enabled Stock Acceptance" : "Disabled Stock Acceptance",
+      `Owner ${next ? "enabled" : "disabled"} warehouse acceptance`,
+    );
+
+    showToast(
+      next
+        ? "Warehouse stock acceptance enabled."
+        : "Warehouse stock acceptance disabled.",
+    );
+  };
 
   return (
     <div className="space-y-5">
@@ -103,6 +271,9 @@ export function WarehouseModule({
           session={session}
           isOwner={isOwner}
           showToast={showToast}
+          acceptanceEnabled={acceptanceEnabled}
+          onToggleAcceptance={toggleAcceptance}
+          savingAcceptance={savingAcceptance}
         />
       )}
 
@@ -130,6 +301,9 @@ export function WarehouseModule({
           session={session}
           isOwner={isOwner}
           showToast={showToast}
+          acceptanceEnabled={acceptanceEnabled}
+          onToggleAcceptance={toggleAcceptance}
+          savingAcceptance={savingAcceptance}
         />
       )}
     </div>
@@ -190,7 +364,8 @@ function SortOrderButton({ sortOrder, onToggle }) {
 function AcceptanceControlBar({
   acceptanceEnabled,
   isOwner,
-  onToggle,
+  onToggleAcceptance,
+  disabled = false,
 }) {
   return (
     <div
@@ -232,12 +407,13 @@ function AcceptanceControlBar({
       {isOwner && (
         <button
           type="button"
-          onClick={onToggle}
+          disabled={disabled}
+          onClick={onToggleAcceptance}
           className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-bold transition-colors ${
             acceptanceEnabled
               ? "bg-white border border-amber-300 text-amber-800 hover:bg-amber-100"
               : "bg-[#0B3B45] text-white hover:bg-[#134e5b]"
-          }`}
+          } disabled:opacity-50`}
         >
           {acceptanceEnabled ? (
             <>
@@ -269,7 +445,7 @@ function OwnerRollIntakeTab({ data = {}, mutate, isOwner, showToast }) {
   const today = todayISO();
 
   const rollTypeById = useMemo(
-    () => new Map((data?.rollTypes || []).map((t) => [t.id, t])),
+    () => new Map((data?.rollTypes || []).map((t) => [String(t.id), t])),
     [data?.rollTypes],
   );
 
@@ -292,6 +468,8 @@ function OwnerRollIntakeTab({ data = {}, mutate, isOwner, showToast }) {
 
     const parsedQty = Number(qty) || 0;
     if (parsedQty <= 0) return showToast("Quantity must be positive!", "warn");
+
+    const intakeDate = todayISO();
 
     setIsSubmitting(true);
     try {
@@ -320,7 +498,7 @@ function OwnerRollIntakeTab({ data = {}, mutate, isOwner, showToast }) {
           typeId = uid();
         }
       } else {
-        const existing = rollTypeById.get(selectedTypeId);
+        const existing = rollTypeById.get(String(selectedTypeId));
         if (existing) {
           typeName = existing.name;
           weightPerRoll = Number(existing.standardWeightKg) || 0;
@@ -332,7 +510,7 @@ function OwnerRollIntakeTab({ data = {}, mutate, isOwner, showToast }) {
       mutate(
         (prev) => {
           const rollTypeExists = (prev?.rollTypes || []).some(
-            (t) => t.id === typeId,
+            (t) => String(t.id) === String(typeId),
           );
           const nextRollTypes = rollTypeExists
             ? prev.rollTypes
@@ -348,8 +526,8 @@ function OwnerRollIntakeTab({ data = {}, mutate, isOwner, showToast }) {
 
           const existingIntakeIndex = (prev?.intake || []).findIndex(
             (i) =>
-              i.rollTypeId === typeId &&
-              i.date === todayISO() &&
+              String(i.rollTypeId) === String(typeId) &&
+              i.date === intakeDate &&
               (i.supplier || "").trim() === cleanSupplier,
           );
 
@@ -368,7 +546,7 @@ function OwnerRollIntakeTab({ data = {}, mutate, isOwner, showToast }) {
             nextIntake = [
               {
                 id: uid(),
-                date: todayISO(),
+                date: intakeDate,
                 rollTypeId: typeId,
                 supplier: cleanSupplier,
                 qty: parsedQty,
@@ -414,7 +592,7 @@ function OwnerRollIntakeTab({ data = {}, mutate, isOwner, showToast }) {
     if (!Number.isFinite(parsedQty) || parsedQty <= 0) {
       return showToast("Quantity must be positive!", "warn");
     }
-    const rType = rollTypeById.get(editDraft.rollTypeId);
+    const rType = rollTypeById.get(String(editDraft.rollTypeId));
     const unitWeight = rType
       ? Number(rType.standardWeightKg) || 0
       : Number(row.qty) > 0
@@ -447,7 +625,7 @@ function OwnerRollIntakeTab({ data = {}, mutate, isOwner, showToast }) {
   };
 
   const deleteIntake = (row) => {
-    const rType = rollTypeById.get(row.rollTypeId);
+    const rType = rollTypeById.get(String(row.rollTypeId));
     const label = rType ? rType.name : "Film";
     if (
       !window.confirm(
@@ -487,7 +665,7 @@ function OwnerRollIntakeTab({ data = {}, mutate, isOwner, showToast }) {
             onChange={(e) => {
               setSelectedTypeId(e.target.value);
               if (e.target.value !== "new") {
-                const existing = rollTypeById.get(e.target.value);
+                const existing = rollTypeById.get(String(e.target.value));
                 if (existing) setKgPerRoll(String(existing.standardWeightKg));
               }
             }}
@@ -606,7 +784,7 @@ function OwnerRollIntakeTab({ data = {}, mutate, isOwner, showToast }) {
               sortedIntake.map((r) => {
                 const isEditing = editingId === r.id;
                 const rollType = rollTypeById.get(
-                  isEditing ? editDraft.rollTypeId : r.rollTypeId,
+                  String(isEditing ? editDraft.rollTypeId : r.rollTypeId),
                 );
                 const fallbackUnitWeight =
                   Number(r.qty) > 0 ? Number(r.weightKg || 0) / Number(r.qty) : 0;
@@ -756,6 +934,38 @@ function OwnerRollIntakeTab({ data = {}, mutate, isOwner, showToast }) {
   );
 }
 
+function computeOwnerRollBalances(data = {}) {
+  const intakeByType = new Map();
+  const issuedByType = new Map();
+
+  for (const row of data?.intake || []) {
+    const rawId = row?.rollTypeId;
+    if (!rawId) continue;
+    const id = String(rawId);
+    intakeByType.set(id, (intakeByType.get(id) || 0) + (Number(row.qty) || 0));
+  }
+
+  for (const row of data?.issuance || []) {
+    if (row?.status === "REJECTED" || row?.status === "CANCELLED") continue;
+    const rawId = row?.rollTypeId || row?.itemId;
+    if (!rawId) continue;
+    const id = String(rawId);
+    const issuedQty = Number(row.qty ?? row.rollsCount ?? 0);
+    issuedByType.set(id, (issuedByType.get(id) || 0) + issuedQty);
+  }
+
+  const allIds = new Set([...intakeByType.keys(), ...issuedByType.keys()]);
+  const availableByType = new Map();
+  for (const id of allIds) {
+    availableByType.set(
+      id,
+      (intakeByType.get(id) || 0) - (issuedByType.get(id) || 0),
+    );
+  }
+
+  return { intakeByType, issuedByType, availableByType };
+}
+
 function IssueRollsTab({
   data = {},
   mutate,
@@ -763,54 +973,92 @@ function IssueRollsTab({
   isOwner,
   showToast,
 }) {
-  const [rollTypeId, setRollTypeId] = useState(
-    (data?.rollTypes || [])[0]?.id || "",
-  );
+  const rollTypes = data?.rollTypes || [];
+  const [rollTypeId, setRollTypeId] = useState(rollTypes[0]?.id || "");
   const [qty, setQty] = useState("");
 
+  const { availableByType } = useMemo(
+    () => computeOwnerRollBalances(data),
+    [data?.intake, data?.issuance],
+  );
+
   useEffect(() => {
-    const types = data?.rollTypes || [];
-    if (types.length > 0 && !types.some((t) => t.id === rollTypeId)) {
-      setRollTypeId(types[0].id);
-    } else if (types.length === 0 && rollTypeId) {
+    if (
+      rollTypes.length > 0 &&
+      !rollTypes.some((t) => String(t.id) === String(rollTypeId))
+    ) {
+      setRollTypeId(rollTypes[0].id);
+    } else if (rollTypes.length === 0 && rollTypeId) {
       setRollTypeId("");
     }
-  }, [data?.rollTypes, rollTypeId]);
+  }, [rollTypes, rollTypeId]);
+
+  const selectedAvailable = rollTypeId
+    ? availableByType.get(String(rollTypeId)) ?? 0
+    : 0;
 
   const handleIssue = (e) => {
     e.preventDefault();
-    const rType = (data?.rollTypes || []).find((t) => t.id === rollTypeId);
+    const rType = rollTypes.find((t) => String(t.id) === String(rollTypeId));
     if (!rType) return showToast("Create or select a roll type first!", "warn");
 
-    const parsedQty = Number(qty) || 0;
-    if (parsedQty <= 0)
-      return showToast("Enter a positive quantity of rolls!", "warn");
+    const parsedQty = Number(qty);
+    if (!Number.isInteger(parsedQty) || parsedQty <= 0) {
+      return showToast("Enter a positive whole number of rolls!", "warn");
+    }
+
+    if (parsedQty > selectedAvailable) {
+      return showToast(
+        `Only ${selectedAvailable} ${rType.name} rolls available in owner stock.`,
+        "warn",
+      );
+    }
 
     const weightKg = parsedQty * (Number(rType.standardWeightKg) || 0);
+    let committed = false;
 
     mutate(
-      (prev) => ({
-        ...prev,
-        issuance: [
-          {
-            id: uid(),
-            date: todayISO(),
-            rollTypeId,
-            qty: parsedQty,
-            rollsCount: parsedQty,
-            weightKg,
-            status: "PENDING",
-            issuedBy: session?.name || "Admin",
-            issuedByUserId: session?.id,
-            confirmedBy: null,
-            physicalCount: null,
-          },
-          ...(prev?.issuance || []),
-        ],
-      }),
+      (prev) => {
+        const prevType = (prev?.rollTypes || []).find(
+          (t) => String(t.id) === String(rollTypeId),
+        );
+        if (!prevType) return prev;
+
+        const { availableByType: prevAvailable } = computeOwnerRollBalances(prev);
+        const currentAvailable = prevAvailable.get(String(rollTypeId)) ?? 0;
+        if (parsedQty > currentAvailable) return prev;
+
+        committed = true;
+        return {
+          ...prev,
+          issuance: [
+            {
+              id: uid(),
+              date: todayISO(),
+              rollTypeId: prevType.id,
+              qty: parsedQty,
+              rollsCount: parsedQty,
+              weightKg,
+              status: "PENDING",
+              issuedBy: session?.name || "Admin",
+              issuedByUserId: session?.id,
+              confirmedBy: null,
+              physicalCount: null,
+            },
+            ...(prev?.issuance || []),
+          ],
+        };
+      },
       "Issued Rolls to Manager",
       `${parsedQty} rolls issued to Manager`,
     );
+
+    if (!committed) {
+      return showToast(
+        "Roll stock changed before saving — issuance was cancelled.",
+        "warn",
+      );
+    }
 
     setQty("");
     showToast("Rolls Issued! Pending Manager Confirmation.");
@@ -822,43 +1070,58 @@ function IssueRollsTab({
         <p className="font-bold text-[#0B3B45]">Issue Film Rolls to Manager</p>
         <form onSubmit={handleIssue} className="space-y-3">
           <div>
-            <label className="text-xs font-semibold text-gray-500">
-              Select Roll Type
-            </label>
+            <div className="flex items-center justify-between">
+              <label className="text-xs font-semibold text-gray-500">
+                Select Roll Type
+              </label>
+              {rollTypeId && (
+                <span className="text-xs font-mono text-[#0B3B45]">
+                  Available: {fmt(selectedAvailable, 0)} rolls
+                </span>
+              )}
+            </div>
             <select
               value={rollTypeId}
               onChange={(e) => setRollTypeId(e.target.value)}
               className="inp"
               required
             >
-              {(data?.rollTypes || []).length === 0 ? (
+              {rollTypes.length === 0 ? (
                 <option value="">
                   No roll types found — add one in Owner Roll Intake first
                 </option>
               ) : (
-                (data?.rollTypes || []).map((t) => (
+                rollTypes.map((t) => (
                   <option key={t.id} value={t.id}>
-                    {t.name} ({t.standardWeightKg} kg/roll)
+                    {t.name} ({t.standardWeightKg} kg/roll ·{" "}
+                    {fmt(availableByType.get(String(t.id)) ?? 0, 0)} available)
                   </option>
                 ))
               )}
             </select>
           </div>
           <div>
-            <label className="text-xs font-semibold text-gray-500">
+          <label className="text-xs font-semibold text-gray-500">
               Number of Rolls to Issue (Roll Count)
             </label>
             <input
               type="number"
               min="1"
+              step="1"
+              max={selectedAvailable > 0 ? selectedAvailable : undefined}
               value={qty}
               onChange={(e) => setQty(e.target.value)}
               placeholder="5"
               className="inp"
+              disabled={!rollTypeId || selectedAvailable <= 0}
               required
             />
           </div>
-          <button type="submit" className="btn-primary w-full">
+          <button
+            type="submit"
+            disabled={!rollTypeId || selectedAvailable <= 0}
+            className="btn-primary w-full disabled:opacity-50"
+          >
             Transfer Rolls to Production Floor
           </button>
         </form>
@@ -883,33 +1146,14 @@ function ManagerRollAcceptanceTab({
   session = {},
   isOwner,
   showToast,
+  acceptanceEnabled,
+  onToggleAcceptance,
+  savingAcceptance = false,
 }) {
   const managerAccepted = useMemo(
     () => computeManagerAcceptedRolls(data),
     [data],
   );
-  const acceptanceEnabled = Boolean(data?.settings?.warehouseAcceptanceEnabled);
-
-  const toggleAcceptance = () => {
-    if (!isOwner) return;
-    const next = !acceptanceEnabled;
-    mutate(
-      (prev) => ({
-        ...prev,
-        settings: {
-          ...(prev?.settings || {}),
-          warehouseAcceptanceEnabled: next,
-        },
-      }),
-      next ? "Enabled Stock Acceptance" : "Disabled Stock Acceptance",
-      `Owner ${next ? "enabled" : "disabled"} warehouse acceptance`,
-    );
-    showToast(
-      next
-        ? "Warehouse stock acceptance enabled."
-        : "Warehouse stock acceptance disabled.",
-    );
-  };
 
   return (
     <div className="space-y-4">
@@ -935,7 +1179,8 @@ function ManagerRollAcceptanceTab({
       <AcceptanceControlBar
         acceptanceEnabled={acceptanceEnabled}
         isOwner={isOwner}
-        onToggle={toggleAcceptance}
+        onToggleAcceptance={onToggleAcceptance}
+        disabled={savingAcceptance}
       />
 
       <RollIssuanceTable
@@ -966,7 +1211,7 @@ function RollIssuanceTable({
   const today = todayISO();
 
   const rollTypeById = useMemo(
-    () => new Map((data?.rollTypes || []).map((t) => [t.id, t])),
+    () => new Map((data?.rollTypes || []).map((t) => [String(t.id), t])),
     [data?.rollTypes],
   );
 
@@ -1020,7 +1265,7 @@ function RollIssuanceTable({
       if (!confirmed) return;
     }
 
-    const rType = rollTypeById.get(issuanceRecord?.rollTypeId);
+    const rType = rollTypeById.get(String(issuanceRecord?.rollTypeId));
     const weightKgCalculated = rType
       ? parsedCount * (Number(rType.standardWeightKg) || 0)
       : Number(issuanceRecord?.weightKg) || 0;
@@ -1084,7 +1329,7 @@ function RollIssuanceTable({
       return showToast("Quantity must be positive!", "warn");
     }
 
-    const rType = rollTypeById.get(editDraft.rollTypeId);
+    const rType = rollTypeById.get(String(editDraft.rollTypeId));
     const isAccepted = item.status === "ACCEPTED";
     const parsedPhysical = isAccepted
       ? Number(editDraft.physicalCount || parsedQty)
@@ -1198,9 +1443,11 @@ function RollIssuanceTable({
               const isEditing = editingId === item.id;
               const issuedQty = Number(item.qty ?? item.rollsCount ?? 0);
               const rType = rollTypeById.get(
-                isEditing
-                  ? editDraft.rollTypeId
-                  : item.rollTypeId || item.itemId,
+                String(
+                  isEditing
+                    ? editDraft.rollTypeId
+                    : item.rollTypeId || item.itemId,
+                ),
               );
               const statusLabel =
                 item.status ||
@@ -1394,9 +1641,14 @@ function OwnerBagIntakeTab({ data = {}, mutate, isOwner, showToast }) {
   const [sortOrder, setSortOrder] = useState("desc");
   const today = todayISO();
 
+  const bagTypes = useMemo(
+    () => getUserBagTypes(data),
+    [data?.bagTypes, data?.bagIntake, data?.bagIssuance],
+  );
+
   const bagTypeById = useMemo(
-    () => new Map((data?.bagTypes || []).map((t) => [t.id, t])),
-    [data?.bagTypes],
+    () => new Map(bagTypes.map((t) => [String(t.id), t])),
+    [bagTypes],
   );
 
   const sortedBagIntake = useMemo(
@@ -1422,7 +1674,7 @@ function OwnerBagIntakeTab({ data = {}, mutate, isOwner, showToast }) {
 
     if (selectedBagTypeId === "new") {
       if (!typeName.trim()) return showToast("Enter a Bag Type Name!", "warn");
-      const existing = (data?.bagTypes || []).find(
+      const existing = bagTypes.find(
         (t) => t.name.trim().toLowerCase() === typeName.trim().toLowerCase(),
       );
       if (existing) {
@@ -1432,7 +1684,7 @@ function OwnerBagIntakeTab({ data = {}, mutate, isOwner, showToast }) {
         bId = uid();
       }
     } else {
-      const existing = bagTypeById.get(selectedBagTypeId);
+      const existing = bagTypeById.get(String(selectedBagTypeId));
       if (existing) nameToSave = existing.name;
     }
 
@@ -1441,7 +1693,9 @@ function OwnerBagIntakeTab({ data = {}, mutate, isOwner, showToast }) {
 
     mutate(
       (prev) => {
-        const bagTypeExists = (prev?.bagTypes || []).some((t) => t.id === bId);
+        const bagTypeExists = (prev?.bagTypes || []).some(
+          (t) => String(t.id) === String(bId),
+        );
         const nextBagTypes = bagTypeExists
           ? prev.bagTypes
           : [
@@ -1492,7 +1746,7 @@ function OwnerBagIntakeTab({ data = {}, mutate, isOwner, showToast }) {
       return showToast("Quantity must be positive!", "warn");
     }
 
-    const bType = bagTypeById.get(editDraft.bagTypeId);
+    const bType = bagTypeById.get(String(editDraft.bagTypeId));
 
     mutate(
       (prev) => ({
@@ -1520,7 +1774,18 @@ function OwnerBagIntakeTab({ data = {}, mutate, isOwner, showToast }) {
 
   const deleteBagIntake = (row) => {
     const bagName =
-      bagTypeById.get(row.bagTypeId)?.name || row.bagTypeName || "Bags";
+      bagTypeById.get(String(row.bagTypeId))?.name || row.bagTypeName || "Bags";
+    const { availableByType } = computeOwnerBagBalances(data);
+    const available = availableByType.get(String(row.bagTypeId)) ?? 0;
+    const rowQty = Number(row.qty) || 0;
+
+    if (available - rowQty < 0) {
+      return showToast(
+        `Cannot delete: ${rowQty - available} pcs from this bag type are already issued.`,
+        "warn",
+      );
+    }
+
     if (
       !window.confirm(
         `Delete bag intake entry (${row.qty} pcs of ${bagName} on ${row.date})?`,
@@ -1560,7 +1825,7 @@ function OwnerBagIntakeTab({ data = {}, mutate, isOwner, showToast }) {
             className="inp"
           >
             <option value="new">+ Create New Bag Type</option>
-            {(data?.bagTypes || []).map((t) => (
+            {bagTypes.map((t) => (
               <option key={t.id} value={t.id}>
                 {t.name}
               </option>
@@ -1649,7 +1914,7 @@ function OwnerBagIntakeTab({ data = {}, mutate, isOwner, showToast }) {
               sortedBagIntake.map((r) => {
                 const isEditing = editingId === r.id;
                 const bagName =
-                  bagTypeById.get(r.bagTypeId)?.name ||
+                  bagTypeById.get(String(r.bagTypeId))?.name ||
                   r.bagTypeName ||
                   "Bags";
 
@@ -1691,7 +1956,7 @@ function OwnerBagIntakeTab({ data = {}, mutate, isOwner, showToast }) {
                           }
                           className="inp py-1 text-xs min-w-28"
                         >
-                          {(data?.bagTypes || []).map((t) => (
+                          {bagTypes.map((t) => (
                             <option key={t.id} value={t.id}>
                               {t.name}
                             </option>
@@ -1787,6 +2052,37 @@ function OwnerBagIntakeTab({ data = {}, mutate, isOwner, showToast }) {
   );
 }
 
+function computeOwnerBagBalances(data = {}) {
+  const intakeByType = new Map();
+  const issuedByType = new Map();
+
+  for (const row of data?.bagIntake || []) {
+    const rawId = row?.bagTypeId;
+    if (!rawId) continue;
+    const id = String(rawId);
+    intakeByType.set(id, (intakeByType.get(id) || 0) + (Number(row.qty) || 0));
+  }
+
+  for (const row of data?.bagIssuance || []) {
+    if (row?.status === "REJECTED" || row?.status === "CANCELLED") continue;
+    const rawId = row?.bagTypeId || row?.itemId;
+    if (!rawId) continue;
+    const id = String(rawId);
+    issuedByType.set(id, (issuedByType.get(id) || 0) + (Number(row.qty) || 0));
+  }
+
+  const allIds = new Set([...intakeByType.keys(), ...issuedByType.keys()]);
+  const availableByType = new Map();
+  for (const id of allIds) {
+    availableByType.set(
+      id,
+      (intakeByType.get(id) || 0) - (issuedByType.get(id) || 0),
+    );
+  }
+
+  return { intakeByType, issuedByType, availableByType };
+}
+
 function IssueBagsTab({
   data = {},
   mutate,
@@ -1794,49 +2090,84 @@ function IssueBagsTab({
   isOwner,
   showToast,
 }) {
-  const [bagTypeId, setBagTypeId] = useState(
-    (data?.bagTypes || [])[0]?.id || "",
+  const bagTypes = useMemo(
+    () => getUserBagTypes(data),
+    [data?.bagTypes, data?.bagIntake, data?.bagIssuance],
   );
+
+  const [bagTypeId, setBagTypeId] = useState(() => bagTypes[0]?.id || "");
   const [qty, setQty] = useState("");
 
+  const { availableByType } = useMemo(
+    () => computeOwnerBagBalances(data),
+    [data?.bagIntake, data?.bagIssuance],
+  );
+
   useEffect(() => {
-    const types = data?.bagTypes || [];
-    if (types.length > 0 && !types.some((t) => t.id === bagTypeId)) {
-      setBagTypeId(types[0].id);
-    } else if (types.length === 0 && bagTypeId) {
+    if (
+      bagTypes.length > 0 &&
+      !bagTypes.some((t) => String(t.id) === String(bagTypeId))
+    ) {
+      setBagTypeId(bagTypes[0].id);
+    } else if (bagTypes.length === 0 && bagTypeId) {
       setBagTypeId("");
     }
-  }, [data?.bagTypes, bagTypeId]);
+  }, [bagTypes, bagTypeId]);
+
+  const selectedAvailable = bagTypeId
+    ? availableByType.get(String(bagTypeId)) ?? 0
+    : 0;
 
   const handleIssue = (e) => {
     e.preventDefault();
-    const bType = (data?.bagTypes || []).find((t) => t.id === bagTypeId);
+    const bType = bagTypes.find((t) => String(t.id) === String(bagTypeId));
     if (!bType) return showToast("Create or select a bag type first!", "warn");
 
-    const parsedQty = Number(qty) || 0;
-    if (parsedQty <= 0) return showToast("Quantity must be positive!", "warn");
+    const parsedQty = Number(qty);
+    if (!Number.isInteger(parsedQty) || parsedQty <= 0) {
+      return showToast("Quantity must be a positive whole number!", "warn");
+    }
+
+    if (parsedQty > selectedAvailable) {
+      return showToast(
+        `Only ${selectedAvailable} ${bType.name} available in owner stock.`,
+        "warn",
+      );
+    }
 
     mutate(
-      (prev) => ({
-        ...prev,
-        bagIssuance: [
-          {
-            id: uid(),
-            date: todayISO(),
-            bagTypeId,
-            itemName: bType.name,
-            qty: parsedQty,
-            status: "PENDING",
-            issuedBy: session?.name || "Admin",
-            issuedByUserId: session?.id,
-            confirmedBy: null,
-            physicalCount: null,
-          },
-          ...(prev?.bagIssuance || []),
-        ],
-      }),
+      (prev) => {
+        const prevBagTypes = getUserBagTypes(prev);
+        const prevType = prevBagTypes.find(
+          (t) => String(t.id) === String(bagTypeId),
+        );
+        if (!prevType) return prev;
+
+        const { availableByType: prevAvailable } = computeOwnerBagBalances(prev);
+        const currentAvailable = prevAvailable.get(String(bagTypeId)) ?? 0;
+        if (parsedQty > currentAvailable) return prev;
+
+        return {
+          ...prev,
+          bagIssuance: [
+            {
+              id: uid(),
+              date: todayISO(),
+              bagTypeId: prevType.id,
+              itemName: prevType.name,
+              qty: parsedQty,
+              status: "PENDING",
+              issuedBy: session?.name || "Admin",
+              issuedByUserId: session?.id ?? null,
+              confirmedBy: null,
+              physicalCount: null,
+            },
+            ...(prev?.bagIssuance || []),
+          ],
+        };
+      },
       "Issued Bags to Manager",
-      `${parsedQty} pcs issued`,
+      `${parsedQty} pcs ${bType.name} issued`,
     );
 
     setQty("");
@@ -1851,23 +2182,31 @@ function IssueBagsTab({
         </p>
         <form onSubmit={handleIssue} className="space-y-3">
           <div>
-            <label className="text-xs font-semibold text-gray-500">
-              Select Bag Type
-            </label>
+            <div className="flex items-center justify-between">
+              <label className="text-xs font-semibold text-gray-500">
+                Select Bag Type
+              </label>
+              {bagTypeId && (
+                <span className="text-xs font-mono text-[#0B3B45]">
+                  Available: {fmt(selectedAvailable, 0)} pcs
+                </span>
+              )}
+            </div>
             <select
               value={bagTypeId}
               onChange={(e) => setBagTypeId(e.target.value)}
               className="inp"
               required
             >
-              {(data?.bagTypes || []).length === 0 ? (
+              {bagTypes.length === 0 ? (
                 <option value="">
                   No bag types found — add one in Owner Bag Intake first
                 </option>
               ) : (
-                (data?.bagTypes || []).map((t) => (
+                bagTypes.map((t) => (
                   <option key={t.id} value={t.id}>
-                    {t.name}
+                    {t.name} (
+                    {fmt(availableByType.get(String(t.id)) ?? 0, 0)} available)
                   </option>
                 ))
               )}
@@ -1880,14 +2219,21 @@ function IssueBagsTab({
             <input
               type="number"
               min="1"
+              step="1"
+              max={selectedAvailable > 0 ? selectedAvailable : undefined}
               value={qty}
               onChange={(e) => setQty(e.target.value)}
               placeholder="200"
               className="inp"
+              disabled={!bagTypeId || selectedAvailable <= 0}
               required
             />
           </div>
-          <button type="submit" className="btn-primary w-full">
+          <button
+            type="submit"
+            className="btn-primary w-full disabled:opacity-50"
+            disabled={!bagTypeId || selectedAvailable <= 0}
+          >
             Transfer Bags to Manager
           </button>
         </form>
@@ -1912,30 +2258,13 @@ function ManagerBagAcceptanceTab({
   session = {},
   isOwner,
   showToast,
+  acceptanceEnabled,
+  onToggleAcceptance,
+  savingAcceptance = false,
 }) {
-  const managerBags = useMemo(() => computeManagerAcceptedBags(data), [data]);
-  const acceptanceEnabled = Boolean(data?.settings?.warehouseAcceptanceEnabled);
-
-  const toggleAcceptance = () => {
-    if (!isOwner) return;
-    const next = !acceptanceEnabled;
-    mutate(
-      (prev) => ({
-        ...prev,
-        settings: {
-          ...(prev?.settings || {}),
-          warehouseAcceptanceEnabled: next,
-        },
-      }),
-      next ? "Enabled Stock Acceptance" : "Disabled Stock Acceptance",
-      `Owner ${next ? "enabled" : "disabled"} warehouse acceptance`,
-    );
-    showToast(
-      next
-        ? "Warehouse stock acceptance enabled."
-        : "Warehouse stock acceptance disabled.",
-    );
-  };
+  const managerBags = useMemo(() => {
+    return computeManagerAcceptedBags(data);
+  }, [data]);
 
   return (
     <div className="space-y-4">
@@ -1954,7 +2283,8 @@ function ManagerBagAcceptanceTab({
       <AcceptanceControlBar
         acceptanceEnabled={acceptanceEnabled}
         isOwner={isOwner}
-        onToggle={toggleAcceptance}
+        onToggleAcceptance={onToggleAcceptance}
+        disabled={savingAcceptance}
       />
 
       <BagIssuanceTable
@@ -1984,9 +2314,14 @@ function BagIssuanceTable({
   const [sortOrder, setSortOrder] = useState("desc");
   const today = todayISO();
 
+  const bagTypes = useMemo(
+    () => getUserBagTypes(data),
+    [data?.bagTypes, data?.bagIntake, data?.bagIssuance],
+  );
+
   const bagTypeById = useMemo(
-    () => new Map((data?.bagTypes || []).map((t) => [t.id, t])),
-    [data?.bagTypes],
+    () => new Map(bagTypes.map((t) => [String(t.id), t])),
+    [bagTypes],
   );
 
   const sortedBagIssuance = useMemo(
@@ -2096,9 +2431,9 @@ function BagIssuanceTable({
     }
 
     const isAccepted = item.status === "ACCEPTED";
-    const parsedPhysical = isAccepted
-      ? Number(editDraft.physicalCount || parsedQty)
-      : item.physicalCount;
+    const rawPhysical =
+      editDraft.physicalCount === "" ? parsedQty : Number(editDraft.physicalCount);
+    const parsedPhysical = isAccepted ? rawPhysical : item.physicalCount;
     if (isAccepted && (!Number.isFinite(parsedPhysical) || parsedPhysical < 0)) {
       return showToast("Accepted physical count cannot be negative!", "warn");
     }
@@ -2109,7 +2444,7 @@ function BagIssuanceTable({
       );
     }
 
-    const bType = bagTypeById.get(editDraft.bagTypeId);
+    const bType = bagTypeById.get(String(editDraft.bagTypeId));
 
     mutate(
       (prev) => ({
@@ -2200,7 +2535,9 @@ function BagIssuanceTable({
               const isEditing = editingId === item.id;
               const issuedQty = Number(item.qty ?? 0);
               const bType = bagTypeById.get(
-                isEditing ? editDraft.bagTypeId : item.bagTypeId || item.itemId,
+                String(
+                  isEditing ? editDraft.bagTypeId : item.bagTypeId || item.itemId,
+                ),
               );
               const statusLabel =
                 item.status ||
@@ -2235,7 +2572,7 @@ function BagIssuanceTable({
                     )}
                   </td>
                   <td className="p-2 font-semibold">
-                    {isEditing && (data?.bagTypes || []).length > 0 ? (
+                    {isEditing && bagTypes.length > 0 ? (
                       <select
                         value={editDraft.bagTypeId}
                         onChange={(e) =>
@@ -2246,7 +2583,7 @@ function BagIssuanceTable({
                         }
                         className="inp py-1 text-xs min-w-28"
                       >
-                        {(data?.bagTypes || []).map((t) => (
+                        {bagTypes.map((t) => (
                           <option key={t.id} value={t.id}>
                             {t.name}
                           </option>
@@ -2376,32 +2713,48 @@ function BagIssuanceTable({
   );
 }
 
-function AcceptForm({ session = {}, label = "Physical Count", onAccept }) {
+function AcceptForm({
+  session = {},
+  label = "Physical Count",
+  maxQty,
+  acceptanceEnabled = true,
+  onAccept,
+}) {
   const isManager = session?.role === "manager" || session?.role === "owner";
   const [cnt, setCnt] = useState("");
 
   if (!isManager) return null;
 
+  const parsed = Number(cnt);
+  const exceedsMax = maxQty != null && maxQty > 0 && parsed > maxQty;
+  const canSubmit =
+    acceptanceEnabled && Number.isInteger(parsed) && parsed > 0 && !exceedsMax;
+
   return (
-    <div className="flex gap-1 items-center">
+    <div className="flex gap-1.5 items-center min-w-0 w-full">
       <input
         type="number"
         min="1"
+        step="1"
+        inputMode="numeric"
+        max={maxQty > 0 ? maxQty : undefined}
         value={cnt}
         onChange={(e) => setCnt(e.target.value)}
         placeholder={label}
-        className="inp py-1 text-xs w-28"
+        disabled={!acceptanceEnabled}
+        aria-label={label}
+        className="inp py-1.5 px-2 text-xs font-mono tabular-nums text-[#0B3B45] bg-white min-w-[5.5rem] w-28 flex-1 disabled:opacity-50"
         required
       />
       <button
         type="button"
+        disabled={!canSubmit}
         onClick={() => {
-          if (Number(cnt) > 0) {
-            onAccept(cnt);
-            setCnt("");
-          }
+          if (!canSubmit) return;
+          onAccept(parsed);
+          setCnt("");
         }}
-        className="btn-success text-xs py-1 px-2"
+        className="btn-success text-xs py-1.5 px-2.5 shrink-0 disabled:opacity-50"
       >
         Accept
       </button>

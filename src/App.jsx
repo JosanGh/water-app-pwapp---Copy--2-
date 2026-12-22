@@ -65,13 +65,16 @@ import {
 } from "./components/WorkspaceRenderer";
 import { LoginScreen } from "./components/LoginScreen";
 import { SubscriptionAdminPortal } from "./components/admin/SubscriptionAdminPortal";
+import {
+  WorkspaceChatWidget,
+  loadWorkspaceChatContext,
+} from "./components/chat";
 import { BusinessDetailsModal } from "./components/water-factory/BusinessDetailsModal";
 import { Sidebar, TopBar } from "./components/water-factory/Navigation";
 import { getMyChurchRoleAssignments } from "./components/church/services/churchRoles";
 
 const ACTIVE_PAGE_KEY = "active_page";
 const WORKSPACE_PRODUCT_KEY = "workspace_product";
-const SCHOOL_REGISTRATION_CATEGORY_KEY = "school-registration-category:";
 
 export default function App() {
   const [session, setSession] = useState(null);
@@ -79,6 +82,7 @@ export default function App() {
   const [organization, setOrganization] = useState(null);
   const [churchRoleAssignments, setChurchRoleAssignments] = useState([]);
   const [churchRolesLoading, setChurchRolesLoading] = useState(false);
+  const [workspaceChatContext, setWorkspaceChatContext] = useState(null);
   const [platformSubscriptionAdmin, setPlatformSubscriptionAdmin] = useState(false);
   const [offlineProfile, setOfflineProfile] = useState(null);
   const [offlineRecoveryRequired, setOfflineRecoveryRequired] = useState(false);
@@ -330,6 +334,22 @@ export default function App() {
         return;
       }
 
+      const schoolCategoryIds = PRODUCTS.school.categories.map(
+        (category) => category.id,
+      );
+      if (
+        memberOrganization.productId === PRODUCTS.school.id &&
+        !schoolCategoryIds.includes(memberOrganization.schoolLevelCategory)
+      ) {
+        setAuthUser(user);
+        setOrganization(memberOrganization);
+        setSession(null);
+        setAppData(normalizeData(emptyData));
+        setLoaded(true);
+        setAppSyncStatus("idle");
+        return;
+      }
+
       const loadedTenant =
         offlineSnapshot ||
         (await loadData(memberOrganization, offlineKey));
@@ -342,55 +362,10 @@ export default function App() {
           "No saved company data is available on this device. Connect to the internet to load it before working offline.",
         );
       }
-      const schoolCategoryIds = PRODUCTS.school.categories.map(
-        (category) => category.id,
-      );
-      const savedSchoolCategory =
-        memberOrganization.productId === PRODUCTS.school.id
-          ? localStorage.getItem(
-              `${SCHOOL_REGISTRATION_CATEGORY_KEY}${memberOrganization.id}`,
-            )
-          : null;
       const activeSchoolCategory =
         memberOrganization.productId === PRODUCTS.school.id
-          ? schoolCategoryIds.includes(memberOrganization.schoolLevelCategory)
-            ? memberOrganization.schoolLevelCategory
-            : schoolCategoryIds.includes(savedSchoolCategory)
-              ? savedSchoolCategory
-              : schoolCategoryIds.includes(
-                    loadedTenant.data.school.settings.category,
-                  )
-                ? loadedTenant.data.school.settings.category
-                : "creche_to_shs"
+          ? memberOrganization.schoolLevelCategory
           : null;
-      if (
-        activeSchoolCategory &&
-        !memberOrganization.schoolLevelCategory &&
-        memberOrganization.role === "owner" &&
-        navigator.onLine
-      ) {
-        memberOrganization = {
-          ...memberOrganization,
-          schoolLevelCategory: await registerSchoolWorkspaceCategory(
-            memberOrganization.id,
-            activeSchoolCategory,
-          ),
-        };
-      }
-      if (
-        activeSchoolCategory &&
-        memberOrganization.schoolLevelCategory &&
-        navigator.onLine
-      ) {
-        try {
-          await cacheOrganizationContext(user.id, memberOrganization);
-        } catch (error) {
-          console.error(
-            "Could not cache the registered school category for offline use:",
-            error,
-          );
-        }
-      }
       revisionRef.current = loadedTenant.revision;
       cloudBaseDataRef.current = loadedTenant.cloudData || null;
       if (offlineKey) offlineKeyRef.current = offlineKey;
@@ -507,6 +482,54 @@ export default function App() {
       toastTimerRef.current = null;
     }, 3000);
   }, []);
+
+  useEffect(() => {
+    let active = true;
+    if (
+      !loaded ||
+      !session?.id ||
+      !organization?.id ||
+      !online ||
+      !supabase
+    ) {
+      setWorkspaceChatContext(null);
+      return undefined;
+    }
+
+    setWorkspaceChatContext(null);
+    loadWorkspaceChatContext(supabase, organization.id)
+      .then((context) => {
+        if (!context) {
+          throw new Error("The workspace member list could not be loaded.");
+        }
+        if (!context.members.some((member) => member.user_id === session.id)) {
+          throw new Error("Your account is not a member of this workspace.");
+        }
+        if (active) setWorkspaceChatContext(context);
+      })
+      .catch((error) => {
+        console.error("Could not load workspace chat:", error);
+        if (active) {
+          setWorkspaceChatContext(null);
+          showToast(
+            error instanceof Error
+              ? `Workspace chat unavailable: ${error.message}`
+              : "Workspace chat could not be loaded.",
+            "warn",
+          );
+        }
+      });
+
+    return () => {
+      active = false;
+    };
+  }, [
+    loaded,
+    session?.id,
+    organization?.id,
+    online,
+    showToast,
+  ]);
 
   useEffect(() => {
     let active = true;
@@ -1050,12 +1073,7 @@ const persistTenantData = useCallback(
       return;
     }
 
-    const storageKey = `${SCHOOL_REGISTRATION_CATEGORY_KEY}${organization.id}`;
-    const storedCategory = localStorage.getItem(storageKey);
-    const registeredCategory =
-      organization.schoolLevelCategory ||
-      storedCategory ||
-      dataRef.current.school.settings.category;
+    const registeredCategory = organization.schoolLevelCategory;
 
     const categoryIsValid = PRODUCTS.school.categories.some(
       (category) => category.id === registeredCategory,
@@ -1076,9 +1094,6 @@ const persistTenantData = useCallback(
       cloudSettings.allowedCategoriesByPlan?.length === 1 &&
       cloudSettings.allowedCategoriesByPlan[0] === registeredCategory;
     if (categoryIsBound) {
-      if (storedCategory) {
-        localStorage.removeItem(storageKey);
-      }
       return;
     }
     if (schoolRegistrationSaveRef.current.has(organization.id)) {
@@ -1245,10 +1260,19 @@ const persistTenantData = useCallback(
     firstName,
     lastName,
     selectedProductId = workspaceProductId,
-    selectedSchoolCategory = "creche_to_shs",
+    selectedSchoolCategory = null,
   ) => {
     if (!authUser) {
       setAuthError("Sign in before creating a company workspace.");
+      return;
+    }
+    if (
+      selectedProductId === PRODUCTS.school.id &&
+      !PRODUCTS.school.categories.some(
+        (category) => category.id === selectedSchoolCategory,
+      )
+    ) {
+      setAuthError("Select one preferred school category before continuing.");
       return;
     }
     try {
@@ -1274,18 +1298,6 @@ const persistTenantData = useCallback(
           ),
         };
       }
-      if (
-        !existingOrganization &&
-        selectedProductId === PRODUCTS.school.id &&
-        PRODUCTS.school.categories.some(
-          (category) => category.id === selectedSchoolCategory,
-        )
-      ) {
-        localStorage.setItem(
-          `${SCHOOL_REGISTRATION_CATEGORY_KEY}${memberOrganization.id}`,
-          selectedSchoolCategory,
-        );
-      }
       handleWorkspaceProductChange(selectedProductId);
       await activateUser(
         authUser,
@@ -1299,6 +1311,34 @@ const persistTenantData = useCallback(
       setAuthError(error.message);
     }
   };
+
+  const handleRegisterSchoolCategory = useCallback(
+    async (category) => {
+      if (!authUser || !organization?.id) {
+        throw new Error("Sign in as the school workspace owner to continue.");
+      }
+      if (!navigator.onLine) {
+        throw new Error("Connect to the internet to register the school category.");
+      }
+
+      const registeredCategory = await registerSchoolWorkspaceCategory(
+        organization.id,
+        category,
+      );
+      const registeredOrganization = {
+        ...organization,
+        schoolLevelCategory: registeredCategory,
+      };
+      await activateUser(
+        authUser,
+        registeredOrganization,
+        null,
+        null,
+        PRODUCTS.school.id,
+      );
+    },
+    [activateUser, authUser, organization],
+  );
 
   const handleJoinOrganization = async (code, fullName) => {
     try {
@@ -1326,14 +1366,22 @@ const persistTenantData = useCallback(
     }
   };
 
-  const handleSubscriptionRedeemed = useCallback(async () => {
-    if (!authUser) return;
+  const handleSubscriptionRedeemed = useCallback(async (
+    paidProductId = null,
+    paidOrganizationId = null,
+  ) => {
+    if (!authUser) return false;
     try {
       setAuthError("");
-      let targetProductId = organization?.productId || workspaceProductId;
-      let updatedOrg = await getOrganization(authUser.id, targetProductId);
+      let targetProductId =
+        paidProductId || organization?.productId || workspaceProductId;
+      let updatedOrg = await getOrganization(
+        authUser.id,
+        targetProductId,
+        paidOrganizationId,
+      );
 
-      if (!updatedOrg) {
+      if (!updatedOrg && !paidOrganizationId) {
         for (const product of Object.values(PRODUCTS)) {
           if (product.id === targetProductId) continue;
           const candidate = await getOrganization(authUser.id, product.id);
@@ -1345,16 +1393,20 @@ const persistTenantData = useCallback(
         }
       }
 
-      if (!updatedOrg) {
-        window.location.reload();
-        return;
+      if (
+        !updatedOrg ||
+        (paidOrganizationId && updatedOrg.id !== paidOrganizationId)
+      ) {
+        throw new Error("The activated workspace could not be found.");
       }
 
       handleWorkspaceProductChange(targetProductId);
       await activateUser(authUser, updatedOrg, null, null, targetProductId);
       showToast("Subscription activated.");
+      return true;
     } catch (error) {
       setAuthError(error.message || "Could not refresh subscription status.");
+      return false;
     }
   }, [
     activateUser,
@@ -1993,7 +2045,12 @@ const persistTenantData = useCallback(
             : ""
         }
         organizationId={organization?.id || null}
+        subscriptionProductId={organization?.productId || workspaceProductId}
         organizationRole={organization?.role || null}
+        requiresSchoolCategoryRegistration={
+          organization?.productId === PRODUCTS.school.id &&
+          !organization?.schoolLevelCategory
+        }
         subscriptionStatus={organization?.subscriptionStatus || null}
         graceUntil={organization?.graceUntil || null}
         offlineAccessAvailable={Boolean(offlineProfile) && !online}
@@ -2003,8 +2060,10 @@ const persistTenantData = useCallback(
         onSignUp={handleSignUp}
         onResetPassword={requestPasswordReset}
         onCreateOrganization={handleCreateOrganization}
+        onRegisterSchoolCategory={handleRegisterSchoolCategory}
         onJoinOrganization={handleJoinOrganization}
         onSubscriptionRedeemed={handleSubscriptionRedeemed}
+        onSubscriptionPaid={handleSubscriptionRedeemed}
         onUnlockOffline={handleOfflineUnlock}
         onLogout={() => handleLogout()}
         workspaceProductId={workspaceProductId}
@@ -2196,6 +2255,25 @@ const persistTenantData = useCallback(
             onSkip={() => setShowBusinessModal(false)}
           />
         )}
+        {loaded &&
+          session?.id &&
+          organization?.id &&
+          workspaceChatContext && (
+            <WorkspaceChatWidget
+              key={`${organization.id}:${session.id}`}
+              supabase={supabase}
+              organizationId={organization.id}
+              organizationName={organization.name}
+              productId={organization.productId}
+              currentUser={{
+                user_id: session.id,
+                full_name: session.name || session.email || "Workspace member",
+                role: session.role || "member",
+              }}
+              members={workspaceChatContext.members}
+              extraRoles={workspaceChatContext.extraRoles}
+            />
+          )}
       </div>
     );
   }

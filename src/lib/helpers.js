@@ -54,6 +54,55 @@ export function formatDayAndDate(isoDate) {
   return { day: "Today", date: isoDate, full: isoDate };
 }
 
+export function getUserBagTypes(data = {}) {
+  const byId = new Map();
+
+  for (const t of data?.bagTypes || []) {
+    if (!t?.id) continue;
+    const key = String(t.id);
+    const name =
+      String(t.name || t.bagTypeName || t.itemName || "").trim() ||
+      `Bag Type (${key.slice(0, 6)})`;
+    byId.set(key, {
+      ...t,
+      id: t.id,
+      name,
+      capacity: t.capacity ?? 30,
+      fromLedgerOnly: false,
+    });
+  }
+
+  const ledgerSources = [
+    ...(data?.bagIntake || []),
+    ...(data?.bagIssuance || []),
+  ];
+
+  for (const row of ledgerSources) {
+    const rawId = row?.bagTypeId || row?.itemId;
+    if (!rawId) continue;
+    const key = String(rawId);
+    const label = String(row?.bagTypeName || row?.itemName || "").trim();
+    const existing = byId.get(key);
+
+    if (!existing) {
+      byId.set(key, {
+        id: rawId,
+        name: label || `Bag Type (${key.slice(0, 6)})`,
+        capacity: row?.capacity ?? 30,
+        fromLedgerOnly: true,
+      });
+    } else if (label && existing.fromLedgerOnly) {
+      byId.set(key, {
+        ...existing,
+        name: label,
+        fromLedgerOnly: false,
+      });
+    }
+  }
+
+  return Array.from(byId.values());
+}
+
 export function computeFinishedGoods(data = {}) {
   const produced = (data.productionRuns || []).reduce(
     (s, r) => s + (Number(r.netAvailableBags ?? r.bagsProduced) || 0),
@@ -97,6 +146,11 @@ export function computeFinishedGoods(data = {}) {
 export function computeManagerAcceptedRolls(data = {}) {
   const issuanceList = data.issuance || data.rollIssuance || [];
   const productionList = data.productionRuns || data.productions || [];
+  const dispositions = (data.materialDispositions || []).filter(
+    (d) =>
+      d?.itemType === "ROLL" &&
+      String(d?.status || "").toLowerCase() !== "rejected",
+  );
 
   const acceptedItems = issuanceList.filter((i) => {
     const s = String(
@@ -149,7 +203,7 @@ export function computeManagerAcceptedRolls(data = {}) {
     return s + (Number(val) || 0);
   }, 0);
 
-  const usedRollsCount = productionList.reduce((s, p) => {
+  const productionRollsCount = productionList.reduce((s, p) => {
     const val =
       p.rollsUsedCount ??
       p.rollsUsed ??
@@ -163,7 +217,7 @@ export function computeManagerAcceptedRolls(data = {}) {
     return s + (Number(val) || 0);
   }, 0);
 
-  const usedKg = productionList.reduce((s, p) => {
+  const productionKg = productionList.reduce((s, p) => {
     const val =
       p.weightUsedKg ??
       p.weightUsed ??
@@ -175,11 +229,26 @@ export function computeManagerAcceptedRolls(data = {}) {
     return s + (Number(val) || 0);
   }, 0);
 
+  const handoffRollsCount = dispositions.reduce(
+    (s, d) => s + (Number(d.qty ?? d.rollsCount ?? d.quantity ?? 0) || 0),
+    0,
+  );
+
+  const handoffKg = dispositions.reduce(
+    (s, d) => s + (Number(d.weightKg ?? d.weight ?? 0) || 0),
+    0,
+  );
+
+  const usedRollsCount = productionRollsCount + handoffRollsCount;
+  const usedKg = productionKg + handoffKg;
+
   return {
     acceptedRollsCount,
     acceptedKg,
     usedRollsCount,
     usedKg,
+    handoffRollsCount,
+    handoffKg,
     rollsCount: Math.max(0, acceptedRollsCount - usedRollsCount),
     weightKg: Math.max(0, acceptedKg - usedKg),
   };
@@ -188,6 +257,11 @@ export function computeManagerAcceptedRolls(data = {}) {
 export function computeManagerAcceptedBags(data = {}) {
   const bagIssuanceList = data.bagIssuance || [];
   const bagUsageList = data.bagUsage || data.productionRuns || [];
+  const dispositions = (data.materialDispositions || []).filter(
+    (d) =>
+      d?.itemType === "BAG" &&
+      String(d?.status || "").toLowerCase() !== "rejected",
+  );
 
   const accepted = bagIssuanceList
     .filter((i) => {
@@ -215,15 +289,23 @@ export function computeManagerAcceptedBags(data = {}) {
       0,
     );
 
-  const used = bagUsageList.reduce(
+  const productionUsed = bagUsageList.reduce(
     (s, u) =>
       s + (Number(u.qty ?? u.usedQty ?? u.quantity ?? u.packingBagsUsed) || 0),
     0,
   );
 
+  const handoffUsed = dispositions.reduce(
+    (s, d) => s + (Number(d.qty ?? d.quantity ?? 0) || 0),
+    0,
+  );
+
+  const used = productionUsed + handoffUsed;
+
   return {
     acceptedBags: accepted,
     usedBags: used,
+    handoffBags: handoffUsed,
     remainingBags: Math.max(0, accepted - used),
   };
 }

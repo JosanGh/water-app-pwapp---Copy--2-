@@ -239,15 +239,17 @@ export function WorkspaceRenderer({
               />
             )}
 
-          {activePage === "warehouse" &&
-            hasPermission(session.role, "warehouse") && (
-              <WarehouseModule
-                data={data}
-                mutate={mutate}
-                session={session}
-                showToast={showToast}
-              />
-            )}
+        {activePage === "warehouse" &&
+          hasPermission(session.role, "warehouse") && (
+            <WarehouseModule
+              data={data}
+              mutate={mutate}
+              session={session}
+              showToast={showToast}
+              organizationId={organization?.id}
+              productId={organization?.productId || "water"}
+            />
+          )}
 
           {activePage === "production" &&
             hasPermission(session.role, "production") && (
@@ -279,30 +281,31 @@ export function WorkspaceRenderer({
               />
             )}
 
-          {activePage === "admin" &&
-            hasPermission(session.role, "admin") && (
-              <AdminManagementModule
-                data={data}
-                mutate={mutate}
-                showToast={showToast}
-                organization={organization}
-                syncStatus={syncStatus}
-                onSaveBusinessDetails={handleSaveBusinessDetails}
-                onLegacyBackfillComplete={handleLegacyBackfillComplete}
-                onDownloadPendingTenantCache={
-                  handleDownloadPendingTenantCache
-                }
-              />
-            )}
+            {activePage === "admin" &&
+              session.role === "owner" &&
+              hasPermission(session.role, "admin") && (
+                <AdminManagementModule
+                  data={data}
+                  mutate={mutate}
+                  session={session}
+                  showToast={showToast}
+                  organization={organization}
+                  syncStatus={syncStatus}
+                  onSaveBusinessDetails={handleSaveBusinessDetails}
+                  onLegacyBackfillComplete={handleLegacyBackfillComplete}
+                  onDownloadPendingTenantCache={handleDownloadPendingTenantCache}
+                />
+              )}
 
-          {activePage === "audit" &&
-            hasPermission(session.role, "audit") && (
-              <AuditLog
-                data={data}
-                mutate={mutate}
-                showToast={showToast}
-              />
-            )}
+              {activePage === "audit" &&
+                hasPermission(session.role, "audit") && (
+                  <AuditLog
+                    data={data}
+                    mutate={mutate}
+                    session={session}
+                    showToast={showToast}
+                  />
+                )}
 
           {activePage === "overall-report" &&
             session.role === "owner" && (

@@ -1,4 +1,5 @@
 import React, { useCallback, useState, useEffect } from "react";
+import { PRODUCT_OPTIONS, getProduct } from "../../config/products";
 
 export function SubscriptionAdminPortal({ supabase, showToast }) {
   const [organizations, setOrganizations] = useState([]);
@@ -8,6 +9,17 @@ export function SubscriptionAdminPortal({ supabase, showToast }) {
   const [issuedValidUntil, setIssuedValidUntil] = useState(null);
   const [busyOrgId, setBusyOrgId] = useState(null);
   const [confirmTerminateId, setConfirmTerminateId] = useState(null);
+  const [pricingRows, setPricingRows] = useState([]);
+  const [pricingLoading, setPricingLoading] = useState(true);
+  const [pricingBusy, setPricingBusy] = useState(false);
+  const [selectedProductId, setSelectedProductId] = useState(
+    PRODUCT_OPTIONS[0]?.id || "",
+  );
+  const [priceDraft, setPriceDraft] = useState({
+    monthly: "",
+    yearly: "",
+    oneTime: "",
+  });
 
   const notify = useCallback(
     (msg, tone) => {
@@ -33,9 +45,76 @@ export function SubscriptionAdminPortal({ supabase, showToast }) {
     }
   }, [notify, supabase]);
 
+  const fetchPricing = useCallback(async () => {
+    setPricingLoading(true);
+    try {
+      const { data, error } = await supabase.rpc(
+        "admin_list_workspace_subscription_pricing",
+      );
+      if (error) throw error;
+      setPricingRows(data || []);
+    } catch (error) {
+      notify(error.message || "Failed to load workspace pricing.", "warn");
+    } finally {
+      setPricingLoading(false);
+    }
+  }, [notify, supabase]);
+
   useEffect(() => {
     fetchTenants();
   }, [fetchTenants]);
+
+  useEffect(() => {
+    fetchPricing();
+  }, [fetchPricing]);
+
+  useEffect(() => {
+    const row = pricingRows.find(
+      (pricing) => pricing.product_id === selectedProductId,
+    );
+    setPriceDraft({
+      monthly: row ? String(row.monthly_price ?? 0) : "0",
+      yearly: row ? String(row.yearly_price ?? 0) : "0",
+      oneTime: row ? String(row.one_time_price ?? 0) : "0",
+    });
+  }, [pricingRows, selectedProductId]);
+
+  const savePricing = async (event) => {
+    event.preventDefault();
+    if (pricingBusy || !selectedProductId) return;
+
+    const monthly = Number(priceDraft.monthly);
+    const yearly = Number(priceDraft.yearly);
+    const oneTime = Number(priceDraft.oneTime);
+    if (
+      [monthly, yearly, oneTime].some(
+        (price) => !Number.isFinite(price) || price < 0,
+      )
+    ) {
+      notify("Prices must be valid non-negative amounts.", "warn");
+      return;
+    }
+
+    setPricingBusy(true);
+    try {
+      const { error } = await supabase.rpc(
+        "admin_save_workspace_subscription_pricing",
+        {
+          p_product_id: selectedProductId,
+          p_monthly_price: monthly,
+          p_yearly_price: yearly,
+          p_one_time_price: oneTime,
+        },
+      );
+      if (error) throw error;
+      notify("Workspace subscription pricing saved.");
+      await fetchPricing();
+    } catch (error) {
+      notify(error.message || "Could not save workspace pricing.", "warn");
+    } finally {
+      setPricingBusy(false);
+    }
+  };
 
   const generateToken = async (orgId) => {
     if (busyOrgId) return;
@@ -124,6 +203,79 @@ export function SubscriptionAdminPortal({ supabase, showToast }) {
           </select>
         </div>
       </div>
+
+      <form
+        onSubmit={savePricing}
+        className="space-y-4 rounded-2xl border border-[#EDEFEA] bg-white p-5 shadow-sm dark:border-[#263A42] dark:bg-[#18262C]"
+      >
+        <div>
+          <h3 className="text-sm font-bold text-[#0B3B45] dark:text-cyan-200">
+            Workspace Subscription Pricing
+          </h3>
+          <p className="mt-1 text-xs text-gray-500 dark:text-gray-400">
+            Set the public one-time fee for each workspace plan. A price of GH₵ 0
+            hides that option from checkout.
+          </p>
+        </div>
+        <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-4">
+          <label className="text-[11px] font-semibold text-[#5B6B68] dark:text-gray-300">
+            Workspace
+            <select
+              value={selectedProductId}
+              onChange={(event) => setSelectedProductId(event.target.value)}
+              className="inp mt-1 w-full"
+              disabled={pricingLoading || pricingBusy}
+            >
+              {PRODUCT_OPTIONS.map((product) => (
+                <option key={product.id} value={product.id}>
+                  {product.name}
+                </option>
+              ))}
+            </select>
+          </label>
+          {[
+            ["monthly", "Monthly · GHS"],
+            ["yearly", "Yearly · GHS"],
+            ["oneTime", "Lifetime · GHS"],
+          ].map(([key, label]) => (
+            <label
+              key={key}
+              className="text-[11px] font-semibold text-[#5B6B68] dark:text-gray-300"
+            >
+              {label}
+              <input
+                type="number"
+                min="0"
+                step="0.01"
+                value={priceDraft[key]}
+                onChange={(event) =>
+                  setPriceDraft((previous) => ({
+                    ...previous,
+                    [key]: event.target.value,
+                  }))
+                }
+                className="inp mt-1 w-full"
+                disabled={pricingLoading || pricingBusy}
+                required
+              />
+            </label>
+          ))}
+        </div>
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <p className="text-[11px] text-gray-500 dark:text-gray-400">
+            {pricingLoading
+              ? "Loading assigned prices…"
+              : `Pricing for ${getProduct(selectedProductId)?.name || selectedProductId}`}
+          </p>
+          <button
+            type="submit"
+            disabled={pricingLoading || pricingBusy || !selectedProductId}
+            className="rounded-lg bg-[#0B3B45] px-4 py-2 text-xs font-semibold text-white transition-colors hover:bg-[#12505C] disabled:opacity-50"
+          >
+            {pricingBusy ? "Saving…" : "Save Workspace Prices"}
+          </button>
+        </div>
+      </form>
 
       {issuedToken && (
         <section className="rounded-xl border border-amber-300 dark:border-amber-700 bg-amber-50 dark:bg-amber-950/40 p-4 text-amber-950 dark:text-amber-100">

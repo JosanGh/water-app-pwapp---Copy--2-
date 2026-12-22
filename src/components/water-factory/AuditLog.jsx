@@ -34,7 +34,7 @@ const AuditRow = memo(function AuditRow({ log }) {
   );
 });
 
-export function AuditLog({ data = {}, mutate, showToast }) {
+export function AuditLog({ data = {}, session = {}, mutate, showToast }) {
   const [confirmReset, setConfirmReset] = useState(false);
   const [query, setQuery] = useState("");
   const [roleFilter, setRoleFilter] = useState("all");
@@ -42,9 +42,58 @@ export function AuditLog({ data = {}, mutate, showToast }) {
   const [page, setPage] = useState(1);
   const [pageSize, setPageSize] = useState(50);
 
-  const normalizedLogs = useMemo(() => {
+  const currentRole = String(session?.role || "").trim().toLowerCase();
+  const isOwner = currentRole === "owner";
+
+  if (!isOwner) {
+    return (
+      <div className="bg-white dark:bg-[#132025] p-6 rounded-2xl border border-[#DDE3DA] dark:border-[#24363D] space-y-2">
+        <h2 className="font-bold text-lg text-[#0B3B45] dark:text-gray-100">
+          Access restricted
+        </h2>
+        <p className="text-sm text-[#5B6B68] dark:text-[#9BB0AE]">
+          Only the organization owner can view or manage the audit log.
+        </p>
+      </div>
+    );
+  }
+  const currentUserId = String(
+    session?.id || session?.userId || session?.authUserId || "",
+  ).trim();
+  const currentUserName = String(session?.name || "").trim().toLowerCase();
+
+  const scopedLogs = useMemo(() => {
     const rawLogs = Array.isArray(data?.auditLog) ? data.auditLog : [];
-    return rawLogs.map((log, index) => {
+    if (isOwner) return rawLogs;
+
+    return rawLogs.filter((log) => {
+      const actorId = String(
+        log?.userId ||
+          log?.actorId ||
+          log?.recordedByUserId ||
+          log?.createdBy ||
+          log?.created_by ||
+          "",
+      ).trim();
+
+      if (actorId && currentUserId) {
+        return actorId === currentUserId;
+      }
+
+      const actorName = String(log?.user || log?.actor || "")
+        .trim()
+        .toLowerCase();
+      const actorRole = String(log?.role || "").trim().toLowerCase();
+
+      return (
+        Boolean(currentUserName && actorName === currentUserName) &&
+        (!currentRole || !actorRole || actorRole === currentRole)
+      );
+    });
+  }, [data?.auditLog, isOwner, currentUserId, currentUserName, currentRole]);
+
+  const normalizedLogs = useMemo(() => {
+    return scopedLogs.map((log, index) => {
       const parsedMs = log?.ts ? Date.parse(log.ts) : NaN;
       const validMs = Number.isFinite(parsedMs) ? parsedMs : 0;
       const tsLabel = Number.isFinite(parsedMs)
@@ -59,12 +108,16 @@ export function AuditLog({ data = {}, mutate, showToast }) {
         _search: searchBlob,
       };
     });
-  }, [data?.auditLog]);
+  }, [scopedLogs]);
 
   const filteredLogs = useMemo(() => {
     const q = query.trim().toLowerCase();
     const list = normalizedLogs.filter((log) => {
-      if (roleFilter !== "all" && String(log.role || "").toLowerCase() !== roleFilter) {
+      if (
+        isOwner &&
+        roleFilter !== "all" &&
+        String(log.role || "").toLowerCase() !== roleFilter
+      ) {
         return false;
       }
       if (q && !log._search.includes(q)) return false;
@@ -72,7 +125,7 @@ export function AuditLog({ data = {}, mutate, showToast }) {
     });
     list.sort((a, b) => (sortDesc ? b._ms - a._ms : a._ms - b._ms));
     return list;
-  }, [normalizedLogs, query, roleFilter, sortDesc]);
+  }, [normalizedLogs, query, roleFilter, sortDesc, isOwner]);
 
   const totalPages =
     pageSize === "all"
@@ -88,6 +141,11 @@ export function AuditLog({ data = {}, mutate, showToast }) {
   }, [filteredLogs, pageSize, safePage]);
 
   const handleResetAuditLog = () => {
+    if (!isOwner) {
+      showToast("Only the organization owner can reset the audit log.", "warn");
+      setConfirmReset(false);
+      return;
+    }
     if (normalizedLogs.length === 0) {
       setConfirmReset(false);
       return;
@@ -134,10 +192,12 @@ export function AuditLog({ data = {}, mutate, showToast }) {
       <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
         <div>
           <p className="font-display font-extrabold text-2xl text-[#0B3B45] dark:text-gray-100">
-            System Audit Trail
+            {isOwner ? "System Audit Trail" : "My Audit Trail"}
           </p>
           <p className="text-sm text-[#5B6B68] dark:text-[#9BB0AE]">
-            Track all operational actions, data updates, and security events.
+            {isOwner
+              ? "Track all operational actions, data updates, and security events."
+              : "Showing actions recorded under your account."}
           </p>
         </div>
 
@@ -157,36 +217,37 @@ export function AuditLog({ data = {}, mutate, showToast }) {
           >
             <Printer size={14} /> Print Audit Log
           </button>
-          {confirmReset ? (
-            <div className="flex items-center gap-1.5 bg-red-50 dark:bg-red-950/40 border border-red-200 dark:border-red-800 px-2.5 py-1 rounded-xl">
-              <span className="text-[11px] font-semibold text-red-800 dark:text-red-200">
-                Clear all logs?
-              </span>
+          {isOwner &&
+            (confirmReset ? (
+              <div className="flex items-center gap-1.5 bg-red-50 dark:bg-red-950/40 border border-red-200 dark:border-red-800 px-2.5 py-1 rounded-xl">
+                <span className="text-[11px] font-semibold text-red-800 dark:text-red-200">
+                  Clear all logs?
+                </span>
+                <button
+                  type="button"
+                  onClick={handleResetAuditLog}
+                  className="px-2 py-1 rounded-lg bg-[#C4472F] text-white text-[11px] font-bold hover:bg-red-800"
+                >
+                  Confirm
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setConfirmReset(false)}
+                  className="px-2 py-1 rounded-lg border border-gray-300 dark:border-gray-600 text-[11px] font-semibold text-gray-700 dark:text-gray-200"
+                >
+                  Cancel
+                </button>
+              </div>
+            ) : (
               <button
                 type="button"
-                onClick={handleResetAuditLog}
-                className="px-2 py-1 rounded-lg bg-[#C4472F] text-white text-[11px] font-bold hover:bg-red-800"
+                disabled={normalizedLogs.length === 0}
+                onClick={() => setConfirmReset(true)}
+                className="btn-primary py-1.5 px-3 text-xs bg-[#C4472F] hover:bg-red-800"
               >
-                Confirm
+                <RotateCcw size={14} /> Reset Audit Log
               </button>
-              <button
-                type="button"
-                onClick={() => setConfirmReset(false)}
-                className="px-2 py-1 rounded-lg border border-gray-300 dark:border-gray-600 text-[11px] font-semibold text-gray-700 dark:text-gray-200"
-              >
-                Cancel
-              </button>
-            </div>
-          ) : (
-            <button
-              type="button"
-              disabled={normalizedLogs.length === 0}
-              onClick={() => setConfirmReset(true)}
-              className="btn-primary py-1.5 px-3 text-xs bg-[#C4472F] hover:bg-red-800"
-            >
-              <RotateCcw size={14} /> Reset Audit Log
-            </button>
-          )}
+            ))}
         </div>
       </div>
 
@@ -208,20 +269,22 @@ export function AuditLog({ data = {}, mutate, showToast }) {
             className="inp pl-8"
           />
         </div>
-        <select
-          value={roleFilter}
-          onChange={(e) => {
-            setRoleFilter(e.target.value);
-            setPage(1);
-          }}
-          className="inp w-auto"
-        >
-          <option value="all">All Roles</option>
-          <option value="owner">Owner</option>
-          <option value="manager">Manager</option>
-          <option value="cashier">Cashier</option>
-          <option value="driver">Driver</option>
-        </select>
+        {isOwner && (
+          <select
+            value={roleFilter}
+            onChange={(e) => {
+              setRoleFilter(e.target.value);
+              setPage(1);
+            }}
+            className="inp w-auto"
+          >
+            <option value="all">All Roles</option>
+            <option value="owner">Owner</option>
+            <option value="manager">Manager</option>
+            <option value="cashier">Cashier</option>
+            <option value="driver">Driver</option>
+          </select>
+        )}
         <button
           type="button"
           onClick={() => setSortDesc((prev) => !prev)}
@@ -264,7 +327,9 @@ export function AuditLog({ data = {}, mutate, showToast }) {
               <tr>
                 <td colSpan="5" className="p-6 text-center text-gray-400">
                   {normalizedLogs.length === 0
-                    ? "No audit logs recorded yet."
+                    ? isOwner
+                      ? "No audit logs recorded yet."
+                      : "No audit logs recorded for your account yet."
                     : "No audit logs match the current filter."}
                 </td>
               </tr>

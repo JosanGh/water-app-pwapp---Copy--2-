@@ -621,9 +621,9 @@ export const Sidebar = memo(function Sidebar({
         />
       )}
       <aside
-        className={`pw-sidebar ${isSchoolWorkspace ? "pw-sidebar-school" : ""} fixed sm:static inset-y-0 left-0 z-40 flex flex-col w-64 sm:w-60 shrink-0 min-h-screen px-3 py-4 transition-transform ${open ? "translate-x-0" : "-translate-x-full sm:translate-x-0"}`}
+        className={`pw-sidebar ${isSchoolWorkspace ? "pw-sidebar-school" : ""} fixed sm:sticky sm:top-0 inset-y-0 left-0 z-40 flex flex-col w-64 sm:w-60 shrink-0 h-screen sm:h-dvh overflow-hidden px-3 py-4 transition-transform ${open ? "translate-x-0" : "-translate-x-full sm:translate-x-0"}`}
       >
-        <div className="flex items-center justify-between px-2 mb-6">
+        <div className="flex items-center justify-between px-2 mb-6 shrink-0">
           <div className="flex items-center gap-2 min-w-0">
             <div className={`w-9 h-9 rounded-xl flex items-center justify-center shrink-0 ${isSchoolWorkspace ? "school-brand-mark" : "bg-[#1C8C9E]"}`}>
               <VerticalBrandIcon size={16} className="text-[#0B3B45]" />
@@ -649,7 +649,7 @@ export const Sidebar = memo(function Sidebar({
           </button>
         </div>
 
-        <nav className="flex-1 space-y-1">
+        <nav className="min-h-0 flex-1 overflow-y-auto space-y-1 pr-0.5">
           {isGroupedWorkspace
             ? visibleItems.map((item) => {
                 if (Array.isArray(item.children) && item.children.length > 0) {
@@ -746,13 +746,15 @@ export const Sidebar = memo(function Sidebar({
         </nav>
 
         {!offlineAccessEnabled && (
-          <button
-            type="button"
-            onClick={onLogout}
-            className="pw-nav-item flex items-center gap-2.5 px-3 py-2.5 rounded-lg text-sm text-[#B9CFCE] hover:text-white"
-          >
-            <LogOut size={16} /> Sign out
-          </button>
+          <div className="shrink-0 pt-3 mt-2 border-t border-white/10">
+            <button
+              type="button"
+              onClick={onLogout}
+              className="pw-nav-item w-full flex items-center gap-2.5 px-3 py-2.5 rounded-lg text-sm text-[#B9CFCE] hover:text-white"
+            >
+              <LogOut size={16} /> Sign out
+            </button>
+          </div>
         )}
       </aside>
     </>
@@ -771,6 +773,32 @@ function formatNotificationTime(ts) {
     if (Number.isFinite(ms)) return NOTIF_FORMATTER.format(ms);
   }
   return String(ts);
+}
+
+function getNotifReadStorageKey(productId, userId) {
+  return `pw_notif_read:${productId || "water"}:${userId || "anon"}`;
+}
+
+function getNotifDismissedStorageKey(productId, userId) {
+  return `pw_notif_dismissed:${productId || "water"}:${userId || "anon"}`;
+}
+
+function readIdSet(key) {
+  try {
+    const raw = localStorage.getItem(key);
+    const parsed = raw ? JSON.parse(raw) : [];
+    return new Set(Array.isArray(parsed) ? parsed : []);
+  } catch {
+    return new Set();
+  }
+}
+
+function writeIdSet(key, idSet) {
+  try {
+    localStorage.setItem(key, JSON.stringify([...idSet]));
+  } catch {
+    // Ignore storage quota/private-mode errors
+  }
 }
 
 function belongsToWorkspace(notification, productId) {
@@ -807,18 +835,34 @@ export function TopBar({
   const [offlineBusy, setOfflineBusy] = useState(false);
   const notifRef = useRef(null);
 
+  const userKey = session?.id || session?.userId || session?.email || "anon";
+  const readKey = getNotifReadStorageKey(productId, userKey);
+  const dismissedKey = getNotifDismissedStorageKey(productId, userKey);
+
+  const [localReadIds, setLocalReadIds] = useState(() => readIdSet(readKey));
+  const [dismissedIds, setDismissedIds] = useState(() => readIdSet(dismissedKey));
+
+  useEffect(() => {
+    setLocalReadIds(readIdSet(readKey));
+    setDismissedIds(readIdSet(dismissedKey));
+  }, [readKey, dismissedKey]);
+
   const { notifications, unreadCount } = useMemo(() => {
     const list = (Array.isArray(data?.notifications) ? data.notifications : [])
-      .filter((notification) =>
-        belongsToWorkspace(notification, productId),
+      .filter(
+        (notification) =>
+          belongsToWorkspace(notification, productId) &&
+          !dismissedIds.has(String(notification?.id ?? "")),
       );
     let unread = 0;
     const mapped = list
       .map((n, index) => {
-        if (!n.read) unread += 1;
+        const isRead = Boolean(n.read || localReadIds.has(String(n?.id ?? "")));
+        if (!isRead) unread += 1;
         const parsedMs = Date.parse(n?.recordUpdatedAt || n?.ts || "");
         return {
           ...n,
+          read: isRead,
           _key: n.id || index,
           _sortMs: Number.isFinite(parsedMs) ? parsedMs : 0,
           _timeLabel: formatNotificationTime(n.ts),
@@ -826,7 +870,7 @@ export function TopBar({
       })
       .sort((a, b) => b._sortMs - a._sortMs);
     return { notifications: mapped, unreadCount: unread };
-  }, [data?.notifications, productId]);
+  }, [data?.notifications, productId, localReadIds, dismissedIds]);
 
   const syncConfirmed =
     !offlineOnly && supabaseConfigured && online && syncStatus === "synced";
@@ -854,18 +898,29 @@ export function TopBar({
 
   const handleOpenNotifications = () => {
     const nextOpen = !notifOpen;
-    if (nextOpen && unreadCount > 0 && typeof mutate === "function") {
-      mutate(
-        (prev) => ({
-          ...prev,
-          notifications: (prev.notifications || []).map((n) => ({
-            ...n,
-            read: belongsToWorkspace(n, productId) ? true : n.read,
-          })),
-        }),
-        "Read Notifications",
-        `Marked ${getProduct(productId)?.name || "workspace"} notifications as read`,
-      );
+    if (nextOpen && unreadCount > 0) {
+      const nextRead = new Set(localReadIds);
+      for (const n of notifications) {
+        if (n?.id != null) nextRead.add(String(n.id));
+      }
+      setLocalReadIds(nextRead);
+      writeIdSet(readKey, nextRead);
+  
+      // Optional: only sync shared read state if you are the owner,
+      // or skip mutate() completely for non-owners.
+      if (session?.role === "owner" && typeof mutate === "function") {
+        mutate(
+          (prev) => ({
+            ...prev,
+            notifications: (prev.notifications || []).map((n) => ({
+              ...n,
+              read: belongsToWorkspace(n, productId) ? true : n.read,
+            })),
+          }),
+          "Read Notifications",
+          `Marked ${getProduct(productId)?.name || "workspace"} notifications as read`,
+        );
+      }
     }
     setNotifOpen(nextOpen);
   };
@@ -990,19 +1045,14 @@ export function TopBar({
                   {notifications.length > 0 && (
                     <button
                       type="button"
-                      onClick={() =>
-                        mutate(
-                          (prev) => ({
-                            ...prev,
-                            notifications: (prev.notifications || []).filter(
-                              (notification) =>
-                                !belongsToWorkspace(notification, productId),
-                            ),
-                          }),
-                          "Cleared Notifications",
-                          `${getProduct(productId)?.name || "Workspace"} notifications`,
-                        )
-                      }
+                      onClick={() => {
+                        const nextDismissed = new Set(dismissedIds);
+                        for (const n of notifications) {
+                          if (n?.id != null) nextDismissed.add(String(n.id));
+                        }
+                        setDismissedIds(nextDismissed);
+                        writeIdSet(dismissedKey, nextDismissed);
+                      }}
                       className="text-[10px] text-[#C4472F] hover:underline"
                     >
                       Clear All

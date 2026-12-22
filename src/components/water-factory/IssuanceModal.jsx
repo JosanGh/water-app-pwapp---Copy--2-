@@ -1,5 +1,6 @@
-import React, { useState } from "react";
+import React, { useState, useMemo } from "react";
 import { X, ShoppingBag, CheckCircle2 } from "lucide-react";
+import { getUserBagTypes } from "../../lib/helpers";
 
 export function IssuanceModal({
   isOpen,
@@ -17,6 +18,8 @@ export function IssuanceModal({
   const [notes, setNotes] = useState("");
   const [busy, setBusy] = useState(false);
 
+  const bagTypes = useMemo(() => getUserBagTypes(data), [data]);
+
   if (!isOpen) return null;
 
   const handleIssuanceSubmit = (e) => {
@@ -30,23 +33,27 @@ export function IssuanceModal({
     try {
       const isRolls = itemCategory === "rolls";
       const collectionKey = isRolls ? "issuance" : "bagIssuance";
-      const sourceTypes = isRolls
-        ? data.rollTypes || []
-        : data.bagTypes || [];
+      const sourceTypes = isRolls ? data.rollTypes || [] : bagTypes;
 
-      const targetItem = sourceTypes.find((t) => t.id === selectedTypeId);
+      const targetItem = sourceTypes.find(
+        (t) => String(t.id) === String(selectedTypeId),
+      );
       const itemName = targetItem ? targetItem.name : "Unknown Item";
 
       const totalIntake = (isRolls ? data.intake || [] : data.bagIntake || [])
-        .filter((i) =>
-          (isRolls ? i.rollTypeId : i.bagTypeId) === selectedTypeId,
+        .filter(
+          (i) =>
+            String(isRolls ? i.rollTypeId : i.bagTypeId) ===
+            String(selectedTypeId),
         )
         .reduce((sum, i) => sum + Number(i.qty || 0), 0);
 
       const totalPreviousIssuance = (data?.[collectionKey] || [])
-        .filter((i) =>
-          (isRolls ? i.rollTypeId || i.itemId : i.bagTypeId || i.itemId) ===
-          selectedTypeId,
+        .filter(
+          (i) =>
+            String(
+              isRolls ? i.rollTypeId || i.itemId : i.bagTypeId || i.itemId,
+            ) === String(selectedTypeId),
         )
         .reduce((sum, i) => sum + Number(i.qty || 0), 0);
 
@@ -54,7 +61,10 @@ export function IssuanceModal({
 
       if (parsedQty > availableStock) {
         setBusy(false);
-        return showToast(`Insufficient stock! Only ${availableStock} ${itemName} available for issuance.`, "warn");
+        return showToast(
+          `Insufficient stock! Only ${availableStock} ${itemName} available for issuance.`,
+          "warn",
+        );
       }
 
       const timestampISO = new Date().toISOString();
@@ -92,7 +102,7 @@ export function IssuanceModal({
         `${parsedQty} ${itemName} given to ${recipient.trim()} (${distributionType})`,
       );
 
-      showToast(`Successfully issued and logged to owner audit trail!`);
+      showToast("Successfully issued and logged to owner audit trail!");
       setRecipient("");
       setQty("");
       setNotes("");
@@ -119,8 +129,12 @@ export function IssuanceModal({
             <ShoppingBag size={18} />
           </div>
           <div>
-            <h2 className="font-bold text-[#0B3B45] text-lg">Record Item Issuance</h2>
-            <p className="text-xs text-[#5B6B68]">Track rolls or bags given out (Sold or Free)</p>
+            <h2 className="font-bold text-[#0B3B45] text-lg">
+              Record Item Issuance
+            </h2>
+            <p className="text-xs text-[#5B6B68]">
+              Track rolls or bags given out (Sold or Free)
+            </p>
           </div>
         </div>
 
@@ -177,10 +191,11 @@ export function IssuanceModal({
               <option value="">-- Choose item type --</option>
               {(itemCategory === "rolls"
                 ? data?.rollTypes || []
-                : data?.bagTypes || []
+                : bagTypes
               ).map((t) => (
                 <option key={t.id} value={t.id}>
-                  {t.name} {t.standardWeightKg ? `(${t.standardWeightKg}kg)` : ""}
+                  {t.name}{" "}
+                  {t.standardWeightKg ? `(${t.standardWeightKg}kg)` : ""}
                 </option>
               ))}
             </select>

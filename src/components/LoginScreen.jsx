@@ -1,6 +1,7 @@
 import React, { useEffect, useState } from "react";
 import { Droplets, LogOut, Mail } from "lucide-react";
 import { RedeemTokenModal } from "../components/subscriptions/RedeemTokenModal";
+import { PaystackSubscriptionCheckout } from "../components/subscriptions/PaystackSubscriptionCheckout";
 import { getSupabaseStatus, signOut, supabase } from "../lib/supabaseClient";
 import { isValidOfflinePin } from "../lib/storage";
 import { TermsAndPolicy } from "./water-factory/TermsAndPolicy";
@@ -45,14 +46,18 @@ export function LoginScreen({
   schoolCategoryLabel = "",
   organizationId = null,
   organizationRole = null,
+  requiresSchoolCategoryRegistration = false,
   subscriptionStatus = null,
   graceUntil = null,
   onLogin,
   onSignUp,
   onResetPassword,
   onCreateOrganization,
+  onRegisterSchoolCategory,
   onJoinOrganization,
   onSubscriptionRedeemed = null,
+  subscriptionProductId = null,
+  onSubscriptionPaid = null,
   onUpdatePassword,
   onLogout = null,
   offlineAccessAvailable = false,
@@ -75,7 +80,7 @@ export function LoginScreen({
   const [selectedWorkspaceProduct, setSelectedWorkspaceProduct] =
     useState(workspaceProductId);
   const [selectedSchoolCategory, setSelectedSchoolCategory] =
-    useState("creche_to_shs");
+    useState("");
   const [inviteCode, setInviteCode] = useState("");
   const [fullName, setFullName] = useState("");
   const [workspaceMode, setWorkspaceMode] = useState("create");
@@ -178,6 +183,15 @@ export function LoginScreen({
     }
     if (!cleanFirstName || !cleanLastName) {
       setFormError("Enter your first and last name.");
+      return;
+    }
+    if (
+      selectedWorkspaceProduct === PRODUCTS.school.id &&
+      !PRODUCTS.school.categories.some(
+        (category) => category.id === selectedSchoolCategory,
+      )
+    ) {
+      setFormError("Select one preferred school category to continue.");
       return;
     }
     run(() =>
@@ -363,21 +377,29 @@ export function LoginScreen({
               </div>
 
               <h2 className="text-base font-bold text-[#0B3B45] dark:text-cyan-200">
-                {organizationId
+                {requiresSchoolCategoryRegistration
+                  ? "Choose Your School Category"
+                  : organizationId
                   ? "Workspace Subscription Required"
                   : "Subscription Required"}
               </h2>
 
               <p className="text-xs text-gray-600 dark:text-gray-300">
-                {organizationId
+                {requiresSchoolCategoryRegistration
+                  ? `${companyName} must register exactly one preferred school category before activation. Other categories require a separate workspace and subscription.`
+                  : organizationId
                   ? `${companyName} cannot access operations while its subscription is ${subscriptionStatus || "inactive"}.`
                   : "A subscription is required before a new workspace can access operations."}
-                {schoolCategoryLabel
+                {!requiresSchoolCategoryRegistration && schoolCategoryLabel
                   ? ` This subscription is for ${schoolCategoryLabel} only.`
                   : ""}
-                {subscriptionStatus === "grace_period" && graceUntil
+                {!requiresSchoolCategoryRegistration &&
+                subscriptionStatus === "grace_period" &&
+                graceUntil
                   ? ` Grace access ${graceInFuture ? "ends" : "ended"} ${new Date(graceUntil).toLocaleDateString()}.`
-                  : " Contact support to acquire an activation token."}
+                  : !requiresSchoolCategoryRegistration
+                    ? " Contact support to acquire an activation token."
+                    : ""}
               </p>
 
               {(error || formError) && (
@@ -392,6 +414,58 @@ export function LoginScreen({
               )}
 
               <div className="flex flex-col gap-2 pt-2">
+                {requiresSchoolCategoryRegistration &&
+                  organizationId &&
+                  organizationRole === "owner" && (
+                    <div className="space-y-2 rounded-xl border border-[#DDE3DA] p-3 text-left dark:border-[#263A42]">
+                      <label className="block text-xs font-semibold text-[#0B3B45] dark:text-cyan-200">
+                        Preferred school category
+                        <select
+                          value={selectedSchoolCategory}
+                          onChange={(event) =>
+                            setSelectedSchoolCategory(event.target.value)
+                          }
+                          className="inp mt-1"
+                          required
+                        >
+                          <option value="" disabled>
+                            Select one of the 10 categories
+                          </option>
+                          {PRODUCTS.school.categories.map((category) => (
+                            <option key={category.id} value={category.id}>
+                              {category.label}
+                            </option>
+                          ))}
+                        </select>
+                      </label>
+                      <button
+                        type="button"
+                        onClick={() =>
+                          run(() =>
+                            onRegisterSchoolCategory(selectedSchoolCategory),
+                          )
+                        }
+                        disabled={
+                          busy ||
+                          !PRODUCTS.school.categories.some(
+                            (category) =>
+                              category.id === selectedSchoolCategory,
+                          )
+                        }
+                        className="btn-primary w-full py-2.5 text-xs disabled:opacity-50"
+                      >
+                        {busy ? "Registering…" : "Register This Category"}
+                      </button>
+                    </div>
+                  )}
+                {requiresSchoolCategoryRegistration &&
+                  organizationId &&
+                  organizationRole !== "owner" && (
+                    <p className="rounded-lg bg-amber-50 p-3 text-xs text-amber-900 dark:bg-amber-950/30 dark:text-amber-200">
+                      Ask the workspace owner to choose and register its one
+                      school category before activation.
+                    </p>
+                  )}
                 <a
                   href="https://wa.me/233542804240?text=Hello,%20I%20need%20a%20subscription%20token%20for%20my%20ERP%20workspace."
                   target="_blank"
@@ -408,16 +482,28 @@ export function LoginScreen({
                   📞 Call Support: +233 542 804 240
                 </a>
 
-                {organizationId && organizationRole === "owner" && (
-                  <button
-                    type="button"
-                    onClick={() => setIsTokenModalOpen(true)}
-                    className="btn-primary w-full py-2.5 text-xs mt-1"
-                  >
-                    I have a Subscription Token
-                  </button>
+                {organizationId &&
+                  organizationRole === "owner" &&
+                  !requiresSchoolCategoryRegistration && (
+                  <>
+                    <PaystackSubscriptionCheckout
+                      organizationId={organizationId}
+                      productId={subscriptionProductId || workspaceProductId}
+                      onSubscriptionSuccess={onSubscriptionPaid}
+                      showToast={showToast}
+                    />
+                    <button
+                      type="button"
+                      onClick={() => setIsTokenModalOpen(true)}
+                      className="btn-primary w-full py-2.5 text-xs mt-1"
+                    >
+                      I have a Subscription Token
+                    </button>
+                  </>
                 )}
-                {organizationId && organizationRole !== "owner" && (
+                {organizationId &&
+                  organizationRole !== "owner" &&
+                  !requiresSchoolCategoryRegistration && (
                   <p className="text-xs text-gray-600 dark:text-gray-300">
                     Ask the company owner to redeem the subscription token.
                   </p>
@@ -476,6 +562,9 @@ export function LoginScreen({
                       className="inp mt-1"
                       required
                     >
+                      <option value="" disabled>
+                        Select your preferred category
+                      </option>
                       {PRODUCTS.school.categories.map((category) => (
                         <option key={category.id} value={category.id}>
                           {category.label}
@@ -483,7 +572,7 @@ export function LoginScreen({
                       ))}
                     </select>
                     <span className="mt-1 block normal-case font-normal">
-                      This workspace subscription will cover only{" "}
+                      This workspace will be registered for only{" "}
                       {PRODUCTS.school.categories
                         .find(
                           (category) =>
@@ -491,7 +580,8 @@ export function LoginScreen({
                         )
                         ?.stages.map((stage) => SCHOOL_STAGE_LABELS[stage]).join(", ") ||
                         "the selected school level category"}
-                      . Other categories require their own workspace subscription.
+                      . Registering this category does not unlock the others;
+                      each other category needs its own workspace and subscription.
                     </span>
                   </label>
                 )}

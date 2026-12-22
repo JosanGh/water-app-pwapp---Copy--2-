@@ -863,6 +863,117 @@ function createSyncedResult(data, revision) {
   };
 }
 
+const RECONCILABLE_TRANSFER_COLLECTIONS = ["bagIssuance", "issuance"];
+
+function indexById(rows = []) {
+  const map = new Map();
+  for (const row of Array.isArray(rows) ? rows : []) {
+    if (row && typeof row === "object" && row.id != null) {
+      map.set(String(row.id), row);
+    }
+  }
+  return map;
+}
+
+function toRecordTime(row) {
+  const raw = row?.recordUpdatedAt || row?.acceptedAt || row?.updatedAt || 0;
+  const ms = new Date(raw).getTime();
+  return Number.isFinite(ms) ? ms : 0;
+}
+
+/**
+ * Attempts 3-way record-level reconciliation for bagIssuance and issuance
+ * when a manager hits a sync/reconciliation conflict after owner edits.
+ */
+export function reconcileConflictingRecords(localCache, remoteData) {
+  const local = normalizeData(localCache?.data || {});
+  const remote = normalizeData(remoteData || {});
+  const baseline = localCache?.cloudData ? normalizeData(localCache.cloudData) : null;
+  const accepted = localCache?.reconciliationData
+    ? normalizeData(localCache.reconciliationData)
+    : null;
+
+  const merged = {
+    ...remote,
+    settings: {
+      ...(remote.settings || {}),
+      warehouseAcceptanceEnabled:
+        local.settings?.warehouseAcceptanceEnabled ??
+        remote.settings?.warehouseAcceptanceEnabled,
+    },
+  };
+
+  const conflictingIds = [];
+  let changed = false;
+
+  for (const collection of RECONCILABLE_TRANSFER_COLLECTIONS) {
+    const remoteMap = indexById(remote[collection]);
+    const localMap = indexById(local[collection]);
+    const baseMap = indexById(baseline?.[collection]);
+    const acceptedMap = indexById(accepted?.[collection]);
+
+    const allIds = new Set([
+      ...remoteMap.keys(),
+      ...localMap.keys(),
+    ]);
+
+    const nextRows = [];
+
+    for (const id of allIds) {
+      const rRow = remoteMap.get(id);
+      const lRow = localMap.get(id);
+      const bRow = baseMap.get(id);
+      const aRow = acceptedMap.get(id);
+
+      if (!rRow && lRow) {
+        // Manager created a new transfer/acceptance locally that is not yet in remote.
+        nextRows.push(lRow);
+        changed = true;
+        continue;
+      }
+
+      if (rRow && !lRow) {
+        // Removed or never present locally; accept authoritative remote row.
+        nextRows.push(rRow);
+        continue;
+      }
+
+      if (stableSerialize(lRow) === stableSerialize(rRow)) {
+        nextRows.push(rRow);
+        continue;
+      }
+
+      const localMatchesBaseline =
+        bRow && stableSerialize(lRow) === stableSerialize(bRow);
+      const localMatchesAccepted =
+        aRow && stableSerialize(lRow) === stableSerialize(aRow);
+      const ownerReconciledAccepted =
+        rRow?.status === "ACCEPTED" &&
+        (lRow?.status === "ACCEPTED" || localMatchesAccepted) &&
+        toRecordTime(rRow) >= toRecordTime(lRow);
+
+      if (localMatchesBaseline || localMatchesAccepted || ownerReconciledAccepted) {
+        nextRows.push(rRow);
+        changed = true;
+        continue;
+      }
+
+      // True dual-edit on the same transfer ID: keep local for review & flag it.
+      nextRows.push(lRow);
+      conflictingIds.push(`${collection}:${id}`);
+    }
+
+    merged[collection] = nextRows;
+  }
+
+  return {
+    mergedData: normalizeData(merged),
+    conflictingIds,
+    resolved: conflictingIds.length === 0,
+    changed,
+  };
+}
+
 async function applyRemoteTenantData(
   organization,
   localCache,
@@ -899,7 +1010,52 @@ async function applyRemoteTenantData(
     );
 
     if (!reconciliationVerified) {
-      return createConflictResult(localCache, remoteResult.data);
+      const autoReconciled = reconcileConflictingRecords(
+        localCache,
+        remoteResult.data,
+      );
+
+      if (autoReconciled.resolved) {
+        const reconciledData = autoReconciled.mergedData;
+        if (offlineKey) {
+          try {
+            await updateOfflineSnapshot(
+              organization.userId,
+              organization,
+              reconciledData,
+              remoteResult.revision,
+              offlineKey,
+              false,
+              reconciledData,
+              false,
+              null,
+            );
+          } catch (error) {
+            console.error(
+              "Could not reconcile the encrypted offline vault:",
+              error,
+            );
+            return createConflictResult(localCache, remoteResult.data);
+          }
+        }
+
+        await writeTenantCache(
+          tenantStorageKey,
+          reconciledData,
+          remoteResult.revision,
+          false,
+          reconciledData,
+          false,
+          null,
+        );
+        await idbQueueDelete(`tenant:${organization.id}`);
+        return createSyncedResult(reconciledData, remoteResult.revision);
+      }
+
+      return {
+        ...createConflictResult(localCache, remoteResult.data),
+        conflictingRecordIds: autoReconciled.conflictingIds,
+      };
     }
 
     const currentLocalData = normalizeData(localCache.data);
@@ -1161,15 +1317,13 @@ export async function refreshData(
 
   // Only an explicit, backed-up replacement may discard pending local data.
   if (
-    localCache?.reconciliationPending ||
-    (localCache?.pending && !allowReplacePendingLocal)
+    !allowReplacePendingLocal &&
+    (localCache?.reconciliationPending || localCache?.pending)
   ) {
     return {
       success: false,
       conflict: true,
-      reconciliationPending: Boolean(
-        localCache.reconciliationPending,
-      ),
+      reconciliationPending: Boolean(localCache.reconciliationPending),
       error: new Error(
         localCache.reconciliationPending
           ? "A previously accepted cloud write still requires reconciliation. Resolve it before refreshing."
