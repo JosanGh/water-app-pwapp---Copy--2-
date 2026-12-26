@@ -29,7 +29,7 @@ async function postPaymentAction(action, payload, accessToken) {
       result?.error ||
         (status
           ? `Subscription payment request failed (${status}).`
-          : invocationError.message || "Could not reach the subscription payment function."),
+          : "Could not reach the subscription payment function. Confirm it is deployed to this Supabase project and that the app uses the matching project URL."),
     );
   }
   return data;
