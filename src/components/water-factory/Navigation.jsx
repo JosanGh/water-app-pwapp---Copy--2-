@@ -107,7 +107,21 @@ const SUPERMARKET_NAV_ITEMS = [
 ];
 
 const PHARMACY_NAV_ITEMS = [
-  ...(PRODUCTS.pharmacy.navItems || []),
+  ...(PRODUCTS.pharmacy.navItems || []).map((item) => ({
+    ...item,
+    icon:
+      item.id === "pharmacy:pos"
+        ? ShoppingCart
+        : item.id === "pharmacy:inventory"
+          ? Package
+          : item.id === "pharmacy:clinical"
+            ? ClipboardList
+            : item.id === "pharmacy:cashbook"
+              ? Receipt
+              : item.id === "pharmacy:settings"
+                ? Settings2
+                : Pill,
+  })),
   {
     id: "audit",
     label: "Audit Trail",
@@ -118,7 +132,7 @@ const PHARMACY_NAV_ITEMS = [
     id: "terms",
     label: "Terms & Policy",
     icon: FileText,
-    roles: ["owner", "manager", "cashier", "driver"],
+    roles: ["owner", "manager", "cashier"],
   },
 ];
 
@@ -149,6 +163,10 @@ function canAccessNavigationItem(item, userRole, productId) {
     return item.children.some((child) =>
       canAccessNavigationItem(child, userRole, productId),
     );
+  }
+
+  if (Array.isArray(item.roles)) {
+    return item.roles.includes(String(userRole || "").toLowerCase());
   }
 
   if (productId === PRODUCTS.school.id) {
@@ -817,6 +835,7 @@ export function TopBar({
   online,
   supabaseConfigured,
   syncStatus = "idle",
+  onRetrySync,
   onMenuClick,
   onLogout,
   data = {},
@@ -1009,6 +1028,20 @@ export function TopBar({
                                 : "NOT SYNCED"}
             </span>
           </div>
+            {(syncStatus === "pending" ||
+              syncStatus === "error" ||
+              offlineOnly) &&
+              typeof onRetrySync === "function" && (
+                <button
+                  type="button"
+                  onClick={onRetrySync}
+                  disabled={!online || syncStatus === "saving"}
+                  className="rounded-lg border border-[#DDE3DA] dark:border-[#24363D] bg-white dark:bg-[#132025] px-2.5 py-1 text-xs font-semibold text-[#0B3B45] dark:text-gray-100 disabled:opacity-50"
+                >
+                  {offlineOnly ? "Reconnect & Sync" : "Retry Sync"}
+                </button>
+              )
+            }
         </div>
         <div className="flex items-center gap-2">
           <div className="text-right hidden sm:block">

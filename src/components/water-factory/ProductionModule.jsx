@@ -8,6 +8,9 @@ import {
   Archive,
   Check,
   ArrowLeftRight,
+  ArrowUp,
+  ArrowDown,
+  ArrowUpDown,
 } from "lucide-react";
 import { IssuanceModal } from "./IssuanceModal";
 import {
@@ -18,6 +21,63 @@ import {
   computeManagerAcceptedBags,
   getUserBagTypes,
 } from "../../lib/helpers";
+
+function compareValues(a, b, direction = "asc") {
+  const factor = direction === "asc" ? 1 : -1;
+
+  const aEmpty = a === null || a === undefined || a === "";
+  const bEmpty = b === null || b === undefined || b === "";
+  if (aEmpty && bEmpty) return 0;
+  if (aEmpty) return 1;
+  if (bEmpty) return -1;
+
+  if (typeof a === "number" && typeof b === "number") {
+    if (!Number.isFinite(a) && !Number.isFinite(b)) return 0;
+    if (!Number.isFinite(a)) return 1;
+    if (!Number.isFinite(b)) return -1;
+    return (a - b) * factor;
+  }
+
+  return (
+    String(a).localeCompare(String(b), undefined, {
+      numeric: true,
+      sensitivity: "base",
+    }) * factor
+  );
+}
+
+function SortableHeader({
+  label,
+  sortKey,
+  sortConfig,
+  onSort,
+  align = "left",
+}) {
+  const active = sortConfig.key === sortKey;
+  const Icon = !active
+    ? ArrowUpDown
+    : sortConfig.direction === "asc"
+      ? ArrowUp
+      : ArrowDown;
+
+  return (
+    <th
+      className={`p-2 select-none ${align === "right" ? "text-right" : "text-left"}`}
+    >
+      <button
+        type="button"
+        onClick={() => onSort(sortKey)}
+        className={`inline-flex items-center gap-1 font-semibold hover:text-[#1C8C9E] transition ${
+          align === "right" ? "flex-row-reverse" : ""
+        } ${active ? "text-[#0B3B45]" : "text-gray-700"}`}
+        aria-label={`Sort by ${label} (${active ? sortConfig.direction : "unsorted"})`}
+      >
+        <span>{label}</span>
+        <Icon size={12} className={active ? "text-[#1C8C9E]" : "opacity-50"} />
+      </button>
+    </th>
+  );
+}
 
 export function ProductionModule({
   data = {},
@@ -52,6 +112,60 @@ export function ProductionModule({
   const [openingLeakage, setOpeningLeakage] = useState("0");
   const [openingFreeBags, setOpeningFreeBags] = useState("0");
   const [openingNotes, setOpeningNotes] = useState("");
+
+  // Production logs table sort state (default: newest date first)
+  const [logSort, setLogSort] = useState({ key: "date", direction: "desc" });
+
+  const handleLogSort = (key) => {
+    setLogSort((prev) => ({
+      key,
+      direction:
+        prev.key === key && prev.direction === "desc" ? "asc" : "desc",
+    }));
+  };
+
+  const sortedProductionRuns = useMemo(() => {
+    const rows = [...(data?.productionRuns || [])];
+    const getSortValue = (r, key) => {
+      switch (key) {
+        case "date":
+          return r.date || "";
+        case "operator":
+          return r.operatorName || r.recordedBy || "";
+        case "machine":
+          return r.machineUnit || "Main Machine";
+        case "rolls":
+          return r.isInitialBalance ? -1 : Number(r.rollsUsedCount || 0);
+        case "bagsUsed":
+          return r.isInitialBalance ? -1 : Number(r.bagsUsedQty ?? -1);
+        case "actualBags":
+          return Number(r.actualBags || 0);
+        case "leakageBags":
+          return Number(r.leakageBags || 0);
+        case "freeBags":
+          return Number(r.freeBags || 0);
+        case "netAvailableBags":
+          return Number(r.netAvailableBags || 0);
+        default:
+          return r[key];
+      }
+    };
+
+    rows.sort((a, b) => {
+      const primary = compareValues(
+        getSortValue(a, logSort.key),
+        getSortValue(b, logSort.key),
+        logSort.direction,
+      );
+      if (primary !== 0) return primary;
+      return compareValues(
+        a.recordUpdatedAt || a.id || "",
+        b.recordUpdatedAt || b.id || "",
+        logSort.direction,
+      );
+    });
+    return rows;
+  }, [data?.productionRuns, logSort]);
 
   useEffect(() => {
     if (
@@ -675,32 +789,88 @@ export function ProductionModule({
 
       {/* Production Logs Table visible to all roles including Admin */}
       <div className="bg-white p-5 rounded-2xl border border-[#DDE3DA] overflow-x-auto">
-        <p className="font-bold text-[#0B3B45] mb-3">
-          Comprehensive Production Logs
-        </p>
+        <div className="flex flex-wrap items-center justify-between gap-2 mb-3">
+          <p className="font-bold text-[#0B3B45]">
+            Comprehensive Production Logs
+          </p>
+          <span className="text-[11px] text-[#5B6B68]">
+            Sorted by {logSort.key} ({logSort.direction === "asc" ? "ascending" : "descending"})
+          </span>
+        </div>
         <table className="w-full text-xs">
           <thead>
             <tr className="bg-[#F7F8F5] text-left">
-              <th className="p-2">Date</th>
-              <th className="p-2">Operator / Type</th>
-              <th className="p-2">Machine Unit</th>
-              <th className="p-2 text-right">Rolls (Count & Weight)</th>
-              <th className="p-2 text-right">Bags Used</th>
-              <th className="p-2 text-right">Gross Bags</th>
-              <th className="p-2 text-right">Leakages</th>
-              <th className="p-2 text-right">Free Bags</th>
-              <th className="p-2 text-right">Net Available Bags</th>
+              <SortableHeader
+                label="Date"
+                sortKey="date"
+                sortConfig={logSort}
+                onSort={handleLogSort}
+              />
+              <SortableHeader
+                label="Operator / Type"
+                sortKey="operator"
+                sortConfig={logSort}
+                onSort={handleLogSort}
+              />
+              <SortableHeader
+                label="Machine Unit"
+                sortKey="machine"
+                sortConfig={logSort}
+                onSort={handleLogSort}
+              />
+              <SortableHeader
+                label="Rolls (Count & Weight)"
+                sortKey="rolls"
+                sortConfig={logSort}
+                onSort={handleLogSort}
+                align="right"
+              />
+              <SortableHeader
+                label="Bags Used"
+                sortKey="bagsUsed"
+                sortConfig={logSort}
+                onSort={handleLogSort}
+                align="right"
+              />
+              <SortableHeader
+                label="Gross Bags"
+                sortKey="actualBags"
+                sortConfig={logSort}
+                onSort={handleLogSort}
+                align="right"
+              />
+              <SortableHeader
+                label="Leakages"
+                sortKey="leakageBags"
+                sortConfig={logSort}
+                onSort={handleLogSort}
+                align="right"
+              />
+              <SortableHeader
+                label="Free Bags"
+                sortKey="freeBags"
+                sortConfig={logSort}
+                onSort={handleLogSort}
+                align="right"
+              />
+              <SortableHeader
+                label="Net Available Bags"
+                sortKey="netAvailableBags"
+                sortConfig={logSort}
+                onSort={handleLogSort}
+                align="right"
+              />
             </tr>
           </thead>
           <tbody>
-            {(data?.productionRuns || []).length === 0 ? (
+            {sortedProductionRuns.length === 0 ? (
               <tr className="border-t">
                 <td colSpan={9} className="p-4 text-center text-gray-500">
                   No production runs recorded yet.
                 </td>
               </tr>
             ) : (
-              (data?.productionRuns || []).map((r) => (
+              sortedProductionRuns.map((r) => (
                 <tr
                   key={r.id}
                   className={`border-t ${r.isInitialBalance ? "bg-amber-50/40" : ""}`}
@@ -751,6 +921,10 @@ export function ManagerPortal({ data = {}, mutate, showToast, session = {} }) {
   const isOwner = session?.role === "owner" || session?.role === "admin";
   const [isIssuanceModalOpen, setIsIssuanceModalOpen] = useState(false);
   const [showHandoffForm, setShowHandoffForm] = useState(false);
+  const [handoffSort, setHandoffSort] = useState({
+    key: "date",
+    direction: "desc",
+  });
 
   const rollTypes = data?.rollTypes || [];
   const bagTypes = useMemo(() => getUserBagTypes(data), [data]);
@@ -768,6 +942,55 @@ export function ManagerPortal({ data = {}, mutate, showToast, session = {} }) {
   const [notes, setNotes] = useState("");
 
   const dispositions = data?.materialDispositions || [];
+
+  const handleHandoffSort = (key) => {
+    setHandoffSort((prev) => ({
+      key,
+      direction:
+        prev.key === key && prev.direction === "desc" ? "asc" : "desc",
+    }));
+  };
+
+  const sortedDispositions = useMemo(() => {
+    const rows = [...dispositions];
+    const getSortValue = (row, key) => {
+      switch (key) {
+        case "date":
+          return row.date || "";
+        case "material":
+          return `${row.itemName || ""} ${row.itemType || ""}`;
+        case "qty":
+          return Number(row.qty || 0);
+        case "disposition":
+          return row.disposition === "SOLD_TO_GROUP" ? "Sold" : "Free";
+        case "recipient":
+          return row.recipientGroup || "";
+        case "amount":
+          return row.disposition === "SOLD_TO_GROUP"
+            ? Number(row.totalAmount || 0)
+            : -1;
+        case "status":
+          return row.status || "";
+        default:
+          return row[key];
+      }
+    };
+
+    rows.sort((a, b) => {
+      const primary = compareValues(
+        getSortValue(a, handoffSort.key),
+        getSortValue(b, handoffSort.key),
+        handoffSort.direction,
+      );
+      if (primary !== 0) return primary;
+      return compareValues(
+        a.recordUpdatedAt || a.id || "",
+        b.recordUpdatedAt || b.id || "",
+        handoffSort.direction,
+      );
+    });
+    return rows;
+  }, [dispositions, handoffSort]);
 
   useEffect(() => {
     const options = itemType === "ROLL" ? rollTypes : bagTypes;
@@ -1093,24 +1316,66 @@ export function ManagerPortal({ data = {}, mutate, showToast, session = {} }) {
       )}
 
       <div className="bg-white p-5 rounded-2xl border border-[#DDE3DA] overflow-x-auto">
-        <p className="font-bold text-[#0B3B45] text-sm mb-3">
-          Peer-Group Material Handoffs & Approvals
-        </p>
+        <div className="flex flex-wrap items-center justify-between gap-2 mb-3">
+          <p className="font-bold text-[#0B3B45] text-sm">
+            Peer-Group Material Handoffs & Approvals
+          </p>
+          <span className="text-[11px] text-[#5B6B68]">
+            Sorted by {handoffSort.key} ({handoffSort.direction === "asc" ? "ascending" : "descending"})
+          </span>
+        </div>
         <table className="w-full text-xs">
           <thead>
             <tr className="bg-[#F7F8F5] text-left">
-              <th className="p-2">Date</th>
-              <th className="p-2">Material</th>
-              <th className="p-2 text-right">Qty</th>
-              <th className="p-2">Disposition</th>
-              <th className="p-2">Recipient</th>
-              <th className="p-2 text-right">Amount</th>
-              <th className="p-2">Status</th>
+              <SortableHeader
+                label="Date"
+                sortKey="date"
+                sortConfig={handoffSort}
+                onSort={handleHandoffSort}
+              />
+              <SortableHeader
+                label="Material"
+                sortKey="material"
+                sortConfig={handoffSort}
+                onSort={handleHandoffSort}
+              />
+              <SortableHeader
+                label="Qty"
+                sortKey="qty"
+                sortConfig={handoffSort}
+                onSort={handleHandoffSort}
+                align="right"
+              />
+              <SortableHeader
+                label="Disposition"
+                sortKey="disposition"
+                sortConfig={handoffSort}
+                onSort={handleHandoffSort}
+              />
+              <SortableHeader
+                label="Recipient"
+                sortKey="recipient"
+                sortConfig={handoffSort}
+                onSort={handleHandoffSort}
+              />
+              <SortableHeader
+                label="Amount"
+                sortKey="amount"
+                sortConfig={handoffSort}
+                onSort={handleHandoffSort}
+                align="right"
+              />
+              <SortableHeader
+                label="Status"
+                sortKey="status"
+                sortConfig={handoffSort}
+                onSort={handleHandoffSort}
+              />
               {isOwner && <th className="p-2 text-right">Approval</th>}
             </tr>
           </thead>
           <tbody>
-            {dispositions.length === 0 ? (
+            {sortedDispositions.length === 0 ? (
               <tr className="border-t">
                 <td
                   colSpan={isOwner ? 8 : 7}
@@ -1120,7 +1385,7 @@ export function ManagerPortal({ data = {}, mutate, showToast, session = {} }) {
                 </td>
               </tr>
             ) : (
-              dispositions.map((row) => (
+              sortedDispositions.map((row) => (
                 <tr key={row.id} className="border-t">
                   <td className="p-2 font-mono">{row.date}</td>
                   <td className="p-2 font-semibold">

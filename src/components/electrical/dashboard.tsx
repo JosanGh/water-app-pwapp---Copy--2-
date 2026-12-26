@@ -115,13 +115,17 @@ export function ElectricalShopDashboard({
   const userRole = String(session?.role || "cashier").toLowerCase();
   const userName = session?.name || "Staff";
   const isCashierOnly = userRole === "cashier";
+  const isDriverOnly = userRole === "driver";
   const isOwner = userRole === "owner";
+  const canManageShop = userRole === "owner" || userRole === "manager";
   const intake: Array<Record<string, unknown>> = Array.isArray(data?.intake)
     ? data.intake
     : [];
 
   const [internalTab, setInternalTab] = useState<ElectricalTabId>("pos");
-  const currentTab: ElectricalTabId = isCashierOnly
+  const currentTab: ElectricalTabId = isDriverOnly
+    ? "pos"
+    : isCashierOnly
     ? activeSection === "cashbook"
       ? "cashbook"
       : activeSection || internalTab === "pos" || internalTab === "cashbook"
@@ -341,13 +345,17 @@ export function ElectricalShopDashboard({
 
   const visibleTabs: Array<{ id: ElectricalTabId; label: string; icon: typeof Zap }> = [
     { id: "pos", label: "Point of Sale", icon: ShoppingCart },
-    ...(!isCashierOnly
+    ...(canManageShop
       ? [{ id: "inventory" as const, label: "Inventory & Reels", icon: Package }]
       : []),
-    { id: "quotes", label: "Proforma Quotes", icon: FileText },
-    { id: "sales", label: "Sales Ledger", icon: Receipt },
-    { id: "cashbook", label: "Credit & Cashbook", icon: Wallet },
-    ...(!isCashierOnly
+    ...(!isDriverOnly
+      ? [
+          { id: "quotes" as const, label: "Proforma Quotes", icon: FileText },
+          { id: "sales" as const, label: "Sales Ledger", icon: Receipt },
+          { id: "cashbook" as const, label: "Credit & Cashbook", icon: Wallet },
+        ]
+      : []),
+    ...(canManageShop
       ? [{ id: "settings" as const, label: "Shop Settings", icon: Settings }]
       : []),
   ];

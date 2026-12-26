@@ -229,7 +229,7 @@ export function PaystackSubscriptionCheckout({
           Subscribe to {workspaceName}
         </h3>
         <p className="mt-1 text-[11px] leading-relaxed text-[#5B6B68] dark:text-[#9BB0AE]">
-          Choose a priced plan and pay securely with Paystack. Monthly and
+          Choose a priced plan and pay securely with MoMo / BANK. Monthly and
           yearly plans are one-time charges for their stated term.
         </p>
       </div>

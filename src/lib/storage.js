@@ -377,7 +377,7 @@ export async function getCachedOrganizationContext(userId) {
   const organization = await readMigratedJson(`${TENANT_CONTEXT_KEY}:${userId}`);
   if (!organization) return null;
 
-  const validRoles = ["owner", "manager", "cashier", "driver", "teacher", "student", "general_overseer", "branch_pastor",
+  const validRoles = ["owner", "manager", "cashier", "driver", "worker", "teacher", "student", "general_overseer", "branch_pastor",
     "ministry_leader", "church_secretary", "financial_officer", "member" ];
   const schoolCategories = getProduct("school")?.categories || [];
   if (
@@ -471,6 +471,7 @@ export const emptyData = {
   bagUsage: [],
   productionRuns: [],
   sales: [],
+  creditPaybacks: [],
   debtPayments: [],
   expenses: [],
   adminExpenses: [],
@@ -594,6 +595,7 @@ export function normalizeData(data = {}) {
     bagUsage: dedupeArray(data?.bagUsage),
     productionRuns: dedupeArray(data?.productionRuns),
     sales: dedupeArray(data?.sales),
+    creditPaybacks: dedupeArray(data?.creditPaybacks),
     debtPayments: dedupeArray(data?.debtPayments),
     expenses: dedupeArray(data?.expenses),
     adminExpenses: dedupeArray(data?.adminExpenses),
@@ -863,7 +865,32 @@ function createSyncedResult(data, revision) {
   };
 }
 
-const RECONCILABLE_TRANSFER_COLLECTIONS = ["bagIssuance", "issuance"];
+const RECONCILABLE_COLLECTIONS = [
+  "bagIssuance",
+  "issuance",
+  "sales",
+  "creditPaybacks",
+];
+
+function isSalesOrPaybackConflict(collection, lRow, rRow) {
+  if (collection !== "sales" && collection !== "creditPaybacks") return false;
+  if (!lRow || !rRow) return false;
+  if (collection === "sales") {
+    return (
+      Number(lRow.amountPaid ?? 0) !== Number(rRow.amountPaid ?? 0) ||
+      Number(lRow.amountDue ?? 0) !== Number(rRow.amountDue ?? 0) ||
+      Number(lRow.creditBags ?? 0) !== Number(rRow.creditBags ?? 0) ||
+      Number(lRow.bagsSold ?? 0) !== Number(rRow.bagsSold ?? 0) ||
+      String(lRow.verificationStatus || "verified") !==
+        String(rRow.verificationStatus || "verified")
+    );
+  }
+  return (
+    Number(lRow.amount ?? 0) !== Number(rRow.amount ?? 0) ||
+    String(lRow.verificationStatus || "verified") !==
+      String(rRow.verificationStatus || "verified")
+  );
+}
 
 function indexById(rows = []) {
   const map = new Map();
@@ -904,19 +931,16 @@ export function reconcileConflictingRecords(localCache, remoteData) {
   };
 
   const conflictingIds = [];
+  const conflictPairs = [];
   let changed = false;
 
-  for (const collection of RECONCILABLE_TRANSFER_COLLECTIONS) {
+  for (const collection of RECONCILABLE_COLLECTIONS) {
     const remoteMap = indexById(remote[collection]);
     const localMap = indexById(local[collection]);
     const baseMap = indexById(baseline?.[collection]);
     const acceptedMap = indexById(accepted?.[collection]);
 
-    const allIds = new Set([
-      ...remoteMap.keys(),
-      ...localMap.keys(),
-    ]);
-
+    const allIds = new Set([...remoteMap.keys(), ...localMap.keys()]);
     const nextRows = [];
 
     for (const id of allIds) {
@@ -948,6 +972,7 @@ export function reconcileConflictingRecords(localCache, remoteData) {
       const localMatchesAccepted =
         aRow && stableSerialize(lRow) === stableSerialize(aRow);
       const ownerReconciledAccepted =
+        (collection === "bagIssuance" || collection === "issuance") &&
         rRow?.status === "ACCEPTED" &&
         (lRow?.status === "ACCEPTED" || localMatchesAccepted) &&
         toRecordTime(rRow) >= toRecordTime(lRow);
@@ -958,9 +983,17 @@ export function reconcileConflictingRecords(localCache, remoteData) {
         continue;
       }
 
-      // True dual-edit on the same transfer ID: keep local for review & flag it.
+      // Keep authoritative remote on financial sales/payback conflicts and flag for review.
+      if (isSalesOrPaybackConflict(collection, lRow, rRow)) {
+        nextRows.push(rRow);
+        conflictingIds.push(`${collection}:${id}`);
+        conflictPairs.push({ collection, id, local: lRow, remote: rRow });
+        continue;
+      }
+
       nextRows.push(lRow);
       conflictingIds.push(`${collection}:${id}`);
+      conflictPairs.push({ collection, id, local: lRow, remote: rRow });
     }
 
     merged[collection] = nextRows;
@@ -969,6 +1002,7 @@ export function reconcileConflictingRecords(localCache, remoteData) {
   return {
     mergedData: normalizeData(merged),
     conflictingIds,
+    conflictPairs,
     resolved: conflictingIds.length === 0,
     changed,
   };

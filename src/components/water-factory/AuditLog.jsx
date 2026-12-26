@@ -45,18 +45,6 @@ export function AuditLog({ data = {}, session = {}, mutate, showToast }) {
   const currentRole = String(session?.role || "").trim().toLowerCase();
   const isOwner = currentRole === "owner";
 
-  if (!isOwner) {
-    return (
-      <div className="bg-white dark:bg-[#132025] p-6 rounded-2xl border border-[#DDE3DA] dark:border-[#24363D] space-y-2">
-        <h2 className="font-bold text-lg text-[#0B3B45] dark:text-gray-100">
-          Access restricted
-        </h2>
-        <p className="text-sm text-[#5B6B68] dark:text-[#9BB0AE]">
-          Only the organization owner can view or manage the audit log.
-        </p>
-      </div>
-    );
-  }
   const currentUserId = String(
     session?.id || session?.userId || session?.authUserId || "",
   ).trim();
@@ -186,6 +174,19 @@ export function AuditLog({ data = {}, session = {}, mutate, showToast }) {
     URL.revokeObjectURL(url);
     showToast("Audit log CSV downloaded.");
   };
+
+  if (!isOwner) {
+    return (
+      <div className="bg-white dark:bg-[#132025] p-6 rounded-2xl border border-[#DDE3DA] dark:border-[#24363D] space-y-2">
+        <h2 className="font-bold text-lg text-[#0B3B45] dark:text-gray-100">
+          Access restricted
+        </h2>
+        <p className="text-sm text-[#5B6B68] dark:text-[#9BB0AE]">
+          Only the organization owner can view or manage the audit log.
+        </p>
+      </div>
+    );
+  }
 
   return (
     <div className="space-y-4">

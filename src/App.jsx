@@ -3,6 +3,7 @@ import React, {
   useState,
   useEffect,
   useCallback,
+  useMemo,
   useRef,
 } from "react";
 import { Droplets } from "lucide-react";
@@ -20,8 +21,10 @@ import {
   flushChurchWriteOutbox,
   isPlatformSubscriptionAdmin,
   organizationHasSubscriptionAccess,
+  getOrganizationSubscriptionAccessEnd,
   runTenantSyncSmokeTest,
   requestPasswordReset,
+  recordOrganizationTermsAcceptance,
   registerSchoolWorkspaceCategory,
   signIn,
   signOut,
@@ -65,6 +68,10 @@ import {
 } from "./components/WorkspaceRenderer";
 import { LoginScreen } from "./components/LoginScreen";
 import { SubscriptionAdminPortal } from "./components/admin/SubscriptionAdminPortal";
+import {
+  WorkspaceSubscriptionProvider,
+  WorkspaceSubscriptionReminder,
+} from "./components/subscriptions/WorkspaceSubscriptionProvider";
 import {
   WorkspaceChatWidget,
   loadWorkspaceChatContext,
@@ -422,21 +429,23 @@ export default function App() {
       return undefined;
     }
 
-    const candidates =
-      organization.subscriptionStatus === "active"
-        ? [organization.expiresAt, organization.graceUntil]
-        : organization.subscriptionStatus === "grace_period"
-          ? [organization.graceUntil]
-          : [];
+    const subscriptionStatus = String(
+      organization.productSubscription?.subscriptionStatus ||
+        organization.subscriptionStatus ||
+        "",
+    ).toLowerCase();
+    const accessEndMs =
+      subscriptionStatus === "trialing"
+        ? new Date(
+            organization.productSubscription?.trialEndsAt ||
+              organization.trialEndsAt ||
+              "",
+          ).getTime()
+        : ["active", "grace_period", "expired"].includes(subscriptionStatus)
+          ? getOrganizationSubscriptionAccessEnd(organization)
+          : null;
+    if (!Number.isFinite(accessEndMs)) return undefined;
 
-    const validEndTimes = candidates
-      .filter(Boolean)
-      .map((value) => new Date(value).getTime())
-      .filter((ms) => Number.isFinite(ms));
-
-    if (!validEndTimes.length) return undefined;
-
-    const accessEndMs = Math.max(...validEndTimes);
     const MAX_TIMEOUT_MS = 2_147_483_647; // ~24.85 days (32-bit setTimeout limit)
     let timeoutId = null;
 
@@ -446,15 +455,22 @@ export default function App() {
         setSession(null);
         setAppData(normalizeData(emptyData));
         setAppSyncStatus("idle");
-        setOrganization((current) =>
-          current
-            ? {
-                ...current,
-                subscriptionStatus: "expired",
-                hasSubscriptionAccess: false,
-              }
-            : current,
-        );
+        setOrganization((current) => {
+          if (!current || current.subscriptionStatus === "expired") {
+            return current;
+          }
+          return {
+            ...current,
+            subscriptionStatus: "expired",
+            productSubscription: current.productSubscription
+              ? {
+                  ...current.productSubscription,
+                  subscriptionStatus: "expired",
+                }
+              : current.productSubscription,
+            hasSubscriptionAccess: false,
+          };
+        });
         return;
       }
       timeoutId = window.setTimeout(
@@ -621,10 +637,10 @@ export default function App() {
     };
   }, [session?.id, organization?.id, organization?.productId, online, showToast]);
 
-  const churchRoleContext = {
+  const churchRoleContext = useMemo(() => ({
     globalRole: session?.role,
     churchRoles: churchRoleAssignments,
-  };
+  }), [session?.role, churchRoleAssignments]);
 
   useEffect(() => {
     let active = true;
@@ -711,14 +727,19 @@ export default function App() {
   useEffect(() => {
     if (!session || !organization) return;
     if (organization.productId === PRODUCTS.supermarket.id) {
+      const role = String(session.role || "").toLowerCase();
       const allowedSupermarketPages = [
         "supermarket:pos",
-        ...(session.role === "owner" || session.role === "manager"
+        ...(role === "owner" || role === "manager"
           ? ["supermarket:inventory", "supermarket:reports"]
           : []),
-        "supermarket:cashbook",
-        ...(session.role === "owner" ? ["supermarket:settings", "audit"] : []),
-        "terms",
+        ...(role === "owner" || role === "manager" || role === "cashier"
+          ? ["supermarket:cashbook"]
+          : []),
+        ...(role === "owner" ? ["supermarket:settings", "audit"] : []),
+        ...(role === "owner" || role === "manager" || role === "cashier" || role === "driver"
+          ? ["terms"]
+          : []),
       ];
       if (!allowedSupermarketPages.includes(page)) {
         handlePageChange("supermarket:pos");
@@ -726,14 +747,18 @@ export default function App() {
       return;
     }
     if (organization.productId === PRODUCTS.pharmacy.id) {
+      const role = String(session.role || "").toLowerCase();
       const allowedPharmacyPages = [
-        "pharmacy:pos",
-        ...(session.role === "owner" || session.role === "manager"
+        ...(role === "owner" || role === "manager" || role === "cashier"
+          ? ["pharmacy:pos", "pharmacy:cashbook"]
+          : []),
+        ...(role === "owner" || role === "manager"
           ? ["pharmacy:inventory", "pharmacy:clinical"]
           : []),
-        "pharmacy:cashbook",
-        ...(session.role === "owner" ? ["pharmacy:settings", "audit"] : []),
-        "terms",
+        ...(role === "owner" ? ["pharmacy:settings", "audit"] : []),
+        ...(role === "owner" || role === "manager" || role === "cashier"
+          ? ["terms"]
+          : []),
       ];
       if (!allowedPharmacyPages.includes(page)) {
         handlePageChange("pharmacy:pos");
@@ -764,6 +789,32 @@ export default function App() {
 
       return;
     }
+    if (organization.productId === PRODUCTS.electricalShop.id) {
+      const role = String(session.role || "").toLowerCase();
+      const allowedElectricalPages = [
+        "electrical:pos",
+        ...(role === "owner" || role === "manager"
+          ? [
+              "electrical:inventory",
+              "electrical:quotes",
+              "electrical:sales",
+              "electrical:cashbook",
+              "electrical:settings",
+            ]
+          : []),
+        ...(role === "cashier"
+          ? ["electrical:quotes", "electrical:sales", "electrical:cashbook"]
+          : []),
+        ...(role === "owner" ? ["audit"] : []),
+        ...(role === "owner" || role === "manager" || role === "cashier" || role === "driver"
+          ? ["terms"]
+          : []),
+      ];
+      if (!allowedElectricalPages.includes(page)) {
+        handlePageChange("electrical:pos");
+      }
+      return;
+    }
     if (
       isProductPage(page) ||
       page.startsWith("supermarket:") ||
@@ -779,6 +830,7 @@ export default function App() {
   organization,
   page,
   session,
+  churchRoleContext,
   churchRolesLoading,
   churchRoleAssignments,
 ]);
@@ -895,7 +947,9 @@ const persistTenantData = useCallback(
         return;
       }
 
-      const remote = await refreshData(organization);
+      const remote = await refreshData(organization, {
+        offlineKey: offlineKeyRef.current,
+      });
       if (!remote.success) {
         setAppSyncStatus("pending");
         showToast("Could not verify cloud data. Local data is unchanged.", "warn");
@@ -927,6 +981,26 @@ const persistTenantData = useCallback(
     showToast,
   ]);
 
+  const reconnectAndSync = useCallback(async () => {
+    if (!navigator.onLine) {
+      showToast("You are offline. Connect to the internet to sync.", "warn");
+      return;
+    }
+    if (
+      ["conflict", "legacy_conflict", "migration_required"].includes(
+        syncStatusRef.current,
+      )
+    ) {
+      showToast(
+        "Reconcile pending conflicts before re-enabling cloud sync.",
+        "warn",
+      );
+      return;
+    }
+    offlineOnlyRef.current = false;
+    await syncOrRefresh();
+  }, [showToast, syncOrRefresh]);
+
   useEffect(() => {
     const on = () => {
       setOnline(true);
@@ -945,6 +1019,19 @@ const persistTenantData = useCallback(
       window.removeEventListener("focus", onFocus);
     };
   }, [syncOrRefresh]);
+
+  useEffect(() => {
+    if (!loaded || !organization || !online) return undefined;
+    if (syncStatus !== "pending" && !offlineOnlyRef.current) return undefined;
+
+    const timer = window.setInterval(() => {
+      if (navigator.onLine && syncStatusRef.current === "pending") {
+        void syncOrRefresh();
+      }
+    }, 30_000);
+
+    return () => window.clearInterval(timer);
+  }, [loaded, online, organization, syncOrRefresh, syncStatus]);
 
   const mutate = useCallback(
     (updater, auditAction, auditDetail) => {
@@ -990,25 +1077,27 @@ const persistTenantData = useCallback(
             ),
           }
         : draft;
-      const withAudit = session
-        ? {
-            ...draftWithNotifications,
-            auditLog: [
-              {
-                id: uid(),
-                ts: new Date().toISOString(),
-                user: session.name,
-                userId: session.id,
-                role: session.role,
-                action: auditAction,
-                detail: auditDetail,
-              },
-              ...(draft.auditLog || []),
-            ].slice(0, 999),
-          }
-        : draftWithNotifications;
-
-      setAppData(withAudit);
+        const canWriteClientAudit = session?.role === "owner";
+        const withAudit =
+          session && canWriteClientAudit
+            ? {
+                ...draftWithNotifications,
+                auditLog: [
+                  {
+                    id: uid(),
+                    ts: new Date().toISOString(),
+                    user: session.name,
+                    userId: session.id,
+                    role: session.role,
+                    action: auditAction,
+                    detail: auditDetail,
+                  },
+                  ...(draft.auditLog || []),
+                ].slice(0, 999),
+              }
+            : draftWithNotifications;
+  
+        setAppData(withAudit);
       inFlightSavesRef.current += 1;
       setAppSyncStatus("saving");
 
@@ -1261,6 +1350,7 @@ const persistTenantData = useCallback(
     lastName,
     selectedProductId = workspaceProductId,
     selectedSchoolCategory = null,
+    termsVersion,
   ) => {
     if (!authUser) {
       setAuthError("Sign in before creating a company workspace.");
@@ -1275,6 +1365,10 @@ const persistTenantData = useCallback(
       setAuthError("Select one preferred school category before continuing.");
       return;
     }
+    if (!termsVersion) {
+      setAuthError("Accept the Terms of Service & Privacy Notice to continue.");
+      return;
+    }
     try {
       setAuthError("");
       const existingOrganization = await getOrganization(
@@ -1287,6 +1381,10 @@ const persistTenantData = useCallback(
       let memberOrganization =
         existingOrganization ||
         (await createOrganization(name, authUser.id, selectedProductId));
+      await recordOrganizationTermsAcceptance(
+        memberOrganization.id,
+        termsVersion,
+      );
       if (selectedProductId === PRODUCTS.school.id) {
         const category =
           memberOrganization.schoolLevelCategory || selectedSchoolCategory;
@@ -1340,10 +1438,15 @@ const persistTenantData = useCallback(
     [activateUser, authUser, organization],
   );
 
-  const handleJoinOrganization = async (code, fullName) => {
+  const handleJoinOrganization = async (code, fullName, termsVersion) => {
     try {
       setAuthError("");
-      await acceptOrganizationInvite(code, fullName);
+      if (!termsVersion) {
+        throw new Error(
+          "Accept the Terms of Service & Privacy Notice to continue.",
+        );
+      }
+      await acceptOrganizationInvite(code, fullName, termsVersion);
       offlineOnlyRef.current = false;
 
       let joinedOrg = await getOrganization(authUser.id, workspaceProductId);
@@ -1359,6 +1462,9 @@ const persistTenantData = useCallback(
             break;
           }
         }
+      }
+      if (!joinedOrg) {
+        throw new Error("The joined workspace could not be found.");
       }
       await activateUser(authUser, joinedOrg, null, null, targetProductId);
     } catch (error) {
@@ -1419,6 +1525,16 @@ const persistTenantData = useCallback(
 
   const handleEnableOfflineAccess = async (pin) => {
     try {
+      if (
+        !navigator.onLine ||
+        !organization ||
+        syncStatusRef.current !== "synced" ||
+        inFlightSavesRef.current > 0
+      ) {
+        throw new Error(
+          "Sync all company changes before enabling encrypted offline access.",
+        );
+      }
       const key = await enableOfflineAccess(
         authUser.id,
         organization,
@@ -1846,6 +1962,11 @@ const persistTenantData = useCallback(
   };
 
   const handleSaveBusinessDetails = async (details) => {
+    if (session?.role !== "owner") {
+      showToast("Only the organization owner can update company details.", "warn");
+      return false;
+    }
+
     const currentStatus = syncStatusRef.current;
     if (
       currentStatus === "migration_required" ||
@@ -1856,18 +1977,22 @@ const persistTenantData = useCallback(
         "Company records are locked until the pending data is reconciled.",
         "warn",
       );
-      return;
+      return false;
     }
+
     if (organization) {
       try {
         await updateOrganizationName(organization.id, details.name);
-        setOrganization({ ...organization, name: details.name });
+        setOrganization((prev) =>
+          prev ? { ...prev, name: details.name } : prev,
+        );
       } catch (error) {
         showToast(`Company name could not be updated: ${error.message}`, "warn");
-        return;
+        return false;
       }
     }
-    mutate(
+
+    const saved = await mutate(
       (prev) => ({
         ...prev,
         businessDetails: {
@@ -1883,8 +2008,16 @@ const persistTenantData = useCallback(
       details.name,
     );
 
+    if (!saved) return false;
+
     setShowBusinessModal(false);
-    showToast("Business Details Saved Successfully!");
+    showToast(
+      syncStatusRef.current === "synced"
+        ? "Business Details Saved & Synced!"
+        : "Business Details saved locally; sync pending.",
+      syncStatusRef.current === "synced" ? "ok" : "warn",
+    );
+    return true;
   };
 
   const handleLegacyBackfillComplete = async () => {
@@ -1967,6 +2100,20 @@ const persistTenantData = useCallback(
     }
   };
 
+  const currentSubscriptionStatus = String(
+    organization?.productSubscription?.subscriptionStatus ||
+      organization?.subscriptionStatus ||
+      "",
+  ).toLowerCase();
+  const subscriptionAccessEnd =
+    currentSubscriptionStatus === "trialing"
+      ? null
+      : getOrganizationSubscriptionAccessEnd(organization);
+  const subscriptionGraceUntil =
+    subscriptionAccessEnd === null
+      ? organization?.graceUntil || null
+      : new Date(subscriptionAccessEnd).toISOString();
+
   let screen = null;
 
   if (authLoading) {
@@ -2045,14 +2192,13 @@ const persistTenantData = useCallback(
             : ""
         }
         organizationId={organization?.id || null}
-        subscriptionProductId={organization?.productId || workspaceProductId}
         organizationRole={organization?.role || null}
         requiresSchoolCategoryRegistration={
           organization?.productId === PRODUCTS.school.id &&
           !organization?.schoolLevelCategory
         }
         subscriptionStatus={organization?.subscriptionStatus || null}
-        graceUntil={organization?.graceUntil || null}
+        graceUntil={subscriptionGraceUntil}
         offlineAccessAvailable={Boolean(offlineProfile) && !online}
         offlineRecoveryRequired={offlineRecoveryRequired}
         offlineCompanyName={offlineProfile?.organization.name || ""}
@@ -2063,7 +2209,6 @@ const persistTenantData = useCallback(
         onRegisterSchoolCategory={handleRegisterSchoolCategory}
         onJoinOrganization={handleJoinOrganization}
         onSubscriptionRedeemed={handleSubscriptionRedeemed}
-        onSubscriptionPaid={handleSubscriptionRedeemed}
         onUnlockOffline={handleOfflineUnlock}
         onLogout={() => handleLogout()}
         workspaceProductId={workspaceProductId}
@@ -2121,7 +2266,13 @@ const persistTenantData = useCallback(
         (page === "audit" && session.role === "owner"));
     const isElectricalSubPage =
       organization.productId === PRODUCTS.electricalShop.id &&
-      (page === PRODUCTS.electricalShop.id ||
+      (page.startsWith("electrical:") ||
+        page === PRODUCTS.electricalShop.id ||
+        page === "terms" ||
+        (page === "audit" && session.role === "owner"));
+    const isPharmacySubPage =
+      organization.productId === PRODUCTS.pharmacy.id &&
+      (page.startsWith("pharmacy:") ||
         page === "terms" ||
         (page === "audit" && session.role === "owner"));
     const isSchoolSubPage =
@@ -2142,6 +2293,10 @@ const persistTenantData = useCallback(
           ? isElectricalSubPage
             ? page
             : PRODUCTS.electricalShop.id
+        : organization.productId === PRODUCTS.pharmacy.id
+          ? isPharmacySubPage
+            ? page
+            : PRODUCTS.pharmacy.defaultRoute
         : organization.productId === PRODUCTS.school?.id
           ? isSchoolSubPage
             ? page
@@ -2184,6 +2339,7 @@ const persistTenantData = useCallback(
               online={online}
               supabaseConfigured={supabaseConfigured}
               syncStatus={syncStatus}
+              onRetrySync={reconnectAndSync}
               onMenuClick={() => setMobileNavOpen(true)}
               onLogout={handleLogout}
               data={data}
@@ -2197,6 +2353,7 @@ const persistTenantData = useCallback(
               onRemoveOfflineAccess={handleRemoveOfflineAccess}
             />
             <main className="p-4 sm:p-6 max-w-6xl mx-auto">
+              <WorkspaceSubscriptionReminder />
               {churchWriteQueue.pending > 0 && (
                 <div
                   className="mb-4 rounded-lg border border-amber-300 bg-amber-50 px-4 py-3 text-sm text-amber-950 dark:border-amber-700 dark:bg-amber-950 dark:text-amber-100"
@@ -2281,7 +2438,15 @@ const persistTenantData = useCallback(
   return (
     <>
       <style dangerouslySetInnerHTML={{ __html: CSS_TOOLKIT }} />
-      {screen}
+      <WorkspaceSubscriptionProvider
+        organization={organization}
+        session={session}
+        onSubscriptionSuccess={handleSubscriptionRedeemed}
+        showToast={showToast}
+        ready={!authLoading}
+      >
+        {screen}
+      </WorkspaceSubscriptionProvider>
       {toast && <Toast msg={toast.msg} tone={toast.tone} />}
     </>
   );

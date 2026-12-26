@@ -28,12 +28,94 @@ function parseLocalDate(dateValue) {
   return Number.isNaN(parsed.getTime()) ? null : parsed;
 }
 
+function getVerificationStatus(sale) {
+  const raw = String(sale?.verificationStatus || "").trim().toLowerCase();
+  if (raw === "pending" || raw === "disputed" || raw === "verified") {
+    return raw;
+  }
+  // Backward-compatible default for legacy/owner/manager entries without a status flag
+  return "verified";
+}
+
+function getSaleAmount(sale) {
+  const status = getVerificationStatus(sale);
+  if (
+    status === "verified" &&
+    sale?.verifiedAmount != null &&
+    sale?.verifiedAmount !== ""
+  ) {
+    return Number(sale.verifiedAmount) || 0;
+  }
+  return Number(sale?.totalAmount ?? sale?.amountPaid ?? sale?.amount ?? 0) || 0;
+}
+
+function getPersonIds(person = {}) {
+  return new Set(
+    [person.id, person.userId, person.driverId, person.cashierId]
+      .filter(Boolean)
+      .map(String),
+  );
+}
+
+function recordMatchesPerson(sale, person, idsSet) {
+  if (!idsSet || idsSet.size === 0) return false;
+  const candidates = [
+    sale?.driverId,
+    sale?.cashierId,
+    sale?.broughtByUserId,
+    sale?.recordedByUserId,
+  ]
+    .filter(Boolean)
+    .map(String);
+
+  if (candidates.some((id) => idsSet.has(id))) return true;
+
+  const personName = String(person?.name || "").trim().toLowerCase();
+  if (!personName) return false;
+  const saleNames = [
+    sale?.driverName,
+    sale?.cashierName,
+    sale?.broughtByName,
+    sale?.recordedBy,
+  ]
+    .filter(Boolean)
+    .map((n) => String(n).trim().toLowerCase());
+  return saleNames.includes(personName);
+}
+
+function VerificationBadge({ status }) {
+  const normalized = String(status || "verified").toLowerCase();
+  if (normalized === "pending") {
+    return (
+      <span className="inline-flex items-center px-2 py-0.5 rounded-full text-[10px] font-bold bg-amber-100 text-amber-800">
+        Pending
+      </span>
+    );
+  }
+  if (normalized === "disputed") {
+    return (
+      <span className="inline-flex items-center px-2 py-0.5 rounded-full text-[10px] font-bold bg-red-100 text-red-800">
+        Disputed
+      </span>
+    );
+  }
+  return (
+    <span className="inline-flex items-center px-2 py-0.5 rounded-full text-[10px] font-bold bg-emerald-100 text-emerald-800">
+      Verified
+    </span>
+  );
+}
+
 export function ReportsModule({ data = {}, session = {} }) {
   const currentRoleId = String(session?.role || "").toLowerCase();
-  const currentUserId = session?.id || session?.userId || session?.driverId || "";
+  const currentUserId = String(
+    session?.id || session?.userId || session?.driverId || session?.cashierId || "",
+  );
 
   const isAdmin = currentRoleId === "owner" || currentRoleId === "admin";
   const isDriver = currentRoleId === "driver";
+  const isCashier = currentRoleId === "cashier";
+  const isRestrictedStaff = isDriver || isCashier;
 
   const [activeTab, setActiveTab] = useState("drivers");
 
@@ -43,21 +125,104 @@ export function ReportsModule({ data = {}, session = {} }) {
     );
   }, [data?.users]);
 
-  const [filterDriver, setFilterDriver] = useState("all");
+  const cashiersList = useMemo(() => {
+    return (data?.users || []).filter(
+      (u) => String(u?.role || "").toLowerCase() === "cashier",
+    );
+  }, [data?.users]);
+
+  const staffList = useMemo(() => {
+    const combined = [
+      ...driversList.map((d) => ({ ...d, _role: "driver" })),
+      ...cashiersList.map((c) => ({ ...c, _role: "cashier" })),
+    ];
+    const seen = new Set();
+    return combined.filter((person) => {
+      const key = String(person.id || person.userId || person.name || "");
+      if (!key || seen.has(key)) return false;
+      seen.add(key);
+      return true;
+    });
+  }, [driversList, cashiersList]);
+
+  const [roleFilter, setRoleFilter] = useState("all"); // all | driver | cashier
+  const [filterPerson, setFilterPerson] = useState("all");
+  const [statusFilter, setStatusFilter] = useState("all");
   const [selectedDate, setSelectedDate] = useState("all");
 
-  const salesFiltered = useMemo(() => {
-    const activeDriverId = isDriver ? currentUserId : filterDriver;
-    if (!activeDriverId || activeDriverId === "all") return data?.sales || [];
+  const selectablePeople = useMemo(() => {
+    if (roleFilter === "driver") return driversList;
+    if (roleFilter === "cashier") return cashiersList;
+    return staffList;
+  }, [roleFilter, driversList, cashiersList, staffList]);
 
-    const matchedDriver = driversList.find(
-      (d) => d.id === activeDriverId || d.userId === activeDriverId,
-    );
-    const validIds = new Set(
-      [activeDriverId, matchedDriver?.id, matchedDriver?.userId].filter(Boolean),
-    );
-    return (data?.sales || []).filter((s) => validIds.has(s.driverId));
-  }, [data?.sales, filterDriver, isDriver, currentUserId, driversList]);
+  const salesFiltered = useMemo(() => {
+    const allSales = Array.isArray(data?.sales) ? data.sales : [];
+
+    let scoped = allSales;
+    if (isRestrictedStaff) {
+      const selfIds = new Set(
+        [
+          currentUserId,
+          session?.id,
+          session?.userId,
+          session?.driverId,
+          session?.cashierId,
+        ]
+          .filter(Boolean)
+          .map(String),
+      );
+      scoped = allSales.filter((s) =>
+        recordMatchesPerson(s, { name: session?.name }, selfIds),
+      );
+    } else {
+      if (roleFilter === "driver") {
+        scoped = scoped.filter((s) => {
+          const r = String(
+            s?.role || s?.recordedByRole || s?.broughtByRole || "",
+          ).toLowerCase();
+          return Boolean(s?.driverId) || r === "driver";
+        });
+      } else if (roleFilter === "cashier") {
+        scoped = scoped.filter((s) => {
+          const r = String(
+            s?.role || s?.recordedByRole || s?.broughtByRole || "",
+          ).toLowerCase();
+          return (
+            Boolean(s?.cashierId) ||
+            r === "cashier" ||
+            (!s?.driverId && Boolean(s?.recordedByUserId))
+          );
+        });
+      }
+
+      if (filterPerson && filterPerson !== "all") {
+        const matched = staffList.find(
+          (p) =>
+            String(p.id) === String(filterPerson) ||
+            String(p.userId) === String(filterPerson),
+        );
+        const validIds = new Set(
+          [filterPerson, ...Array.from(getPersonIds(matched || {}))],
+        );
+        scoped = scoped.filter((s) =>
+          recordMatchesPerson(s, matched || {}, validIds),
+        );
+      }
+    }
+
+    if (statusFilter === "all") return scoped;
+    return scoped.filter((s) => getVerificationStatus(s) === statusFilter);
+  }, [
+    data?.sales,
+    isRestrictedStaff,
+    currentUserId,
+    session,
+    roleFilter,
+    filterPerson,
+    statusFilter,
+    staffList,
+  ]);
 
   const metrics = useMemo(() => {
     const todayStr = todayISO();
@@ -67,9 +232,22 @@ export function ReportsModule({ data = {}, session = {} }) {
     let weekly = 0;
     let monthly = 0;
     let annual = 0;
+    let pendingTotal = 0;
+    let disputedTotal = 0;
 
     salesFiltered.forEach((s) => {
-      const amount = Number(s.totalAmount ?? s.amountPaid ?? s.amount ?? 0) || 0;
+      const status = getVerificationStatus(s);
+      const amount = getSaleAmount(s);
+
+      if (status === "pending") {
+        pendingTotal += amount;
+        return;
+      }
+      if (status === "disputed") {
+        disputedTotal += amount;
+        return;
+      }
+
       const d = parseLocalDate(s.date || s.timestamp);
       if (!d || !todayNoon) return;
 
@@ -87,54 +265,128 @@ export function ReportsModule({ data = {}, session = {} }) {
       if (d.getFullYear() === todayNoon.getFullYear()) annual += amount;
     });
 
-    return { daily, weekly, monthly, annual };
+    return {
+      daily,
+      weekly,
+      monthly,
+      annual,
+      pendingTotal,
+      disputedTotal,
+    };
   }, [salesFiltered]);
 
-  const driverStats = useMemo(() => {
+  const staffStats = useMemo(() => {
     const todayStr = todayISO();
-    let visibleDrivers = isDriver
-      ? driversList.filter(
-          (d) => d.id === currentUserId || d.userId === currentUserId,
-        )
-      : driversList;
+    const allSales = Array.isArray(data?.sales) ? data.sales : [];
+    const issuanceRows = Array.isArray(data?.sachetIssuance)
+      ? data.sachetIssuance
+      : [];
 
-    if (isDriver && visibleDrivers.length === 0 && session?.name) {
-      visibleDrivers = [
-        {
-          id: currentUserId,
-          userId: currentUserId,
-          name: session.name,
-          truckNo: session.truckNo || "Assigned Unit",
-        },
-      ];
+    let visiblePeople = staffList;
+    if (isRestrictedStaff) {
+      visiblePeople = staffList.filter((p) => {
+        const ids = getPersonIds(p);
+        return currentUserId && ids.has(currentUserId);
+      });
+      if (visiblePeople.length === 0 && session?.name) {
+        visiblePeople = [
+          {
+            id: currentUserId,
+            userId: currentUserId,
+            name: session.name,
+            role: currentRoleId,
+            _role: currentRoleId,
+            truckNo: session.truckNo || "Assigned Unit",
+          },
+        ];
+      }
+    } else if (roleFilter === "driver") {
+      visiblePeople = staffList.filter((p) => p._role === "driver");
+    } else if (roleFilter === "cashier") {
+      visiblePeople = staffList.filter((p) => p._role === "cashier");
     }
 
-    return visibleDrivers.map((driver) => {
-      const driverSales = (data?.sales || []).filter(
-        (s) => s.driverId === driver.id || s.driverId === driver.userId,
+    return visiblePeople.map((person) => {
+      const personIds = getPersonIds(person);
+      const personSales = allSales.filter((s) =>
+        recordMatchesPerson(s, person, personIds),
       );
-      const totalBags = driverSales.reduce(
+
+      const verifiedSales = personSales.filter(
+        (s) => getVerificationStatus(s) === "verified",
+      );
+      const pendingSales = personSales.filter(
+        (s) => getVerificationStatus(s) === "pending",
+      );
+      const disputedSales = personSales.filter(
+        (s) => getVerificationStatus(s) === "disputed",
+      );
+
+      const totalBags = verifiedSales.reduce(
         (acc, s) => acc + (Number(s.bagsSold ?? s.qty ?? 0) || 0),
         0,
       );
-      const totalRevenue = driverSales.reduce(
-        (acc, s) =>
-          acc + (Number(s.totalAmount ?? s.amountPaid ?? s.amount ?? 0) || 0),
+      const totalRevenue = verifiedSales.reduce(
+        (acc, s) => acc + getSaleAmount(s),
         0,
       );
-      const todayBags = driverSales
+      const pendingRevenue = pendingSales.reduce(
+        (acc, s) => acc + getSaleAmount(s),
+        0,
+      );
+      const disputedRevenue = disputedSales.reduce(
+        (acc, s) => acc + getSaleAmount(s),
+        0,
+      );
+      const todayBags = verifiedSales
         .filter((s) => String(s.date || "").slice(0, 10) === todayStr)
         .reduce((acc, s) => acc + (Number(s.bagsSold ?? s.qty ?? 0) || 0), 0);
 
+      const openHandoverBags = issuanceRows
+        .filter((row) => {
+          const reconciled =
+            row?.reconciled ||
+            String(row?.status || "").toUpperCase() === "RECONCILED";
+          if (reconciled || row?.distributionType === "free") return false;
+          const issuedToId = String(row?.issuedToUserId || "");
+          const issuedToName = String(row?.issuedToName || "")
+            .trim()
+            .toLowerCase();
+          return (
+            (issuedToId && personIds.has(issuedToId)) ||
+            (issuedToName &&
+              issuedToName === String(person.name || "").trim().toLowerCase())
+          );
+        })
+        .reduce(
+          (acc, row) => acc + (Number(row?.bagsIssued ?? row?.qty ?? 0) || 0),
+          0,
+        );
+
       return {
-        ...driver,
-        totalSalesCount: driverSales.length,
+        ...person,
+        roleLabel: person._role === "cashier" ? "Cashier" : "Driver",
+        totalSalesCount: personSales.length,
+        pendingCount: pendingSales.length,
+        disputedCount: disputedSales.length,
         totalBags,
         totalRevenue,
+        pendingRevenue,
+        disputedRevenue,
         todayBags,
+        openHandoverBags,
       };
     });
-  }, [driversList, data?.sales, isDriver, currentUserId, session]);
+  }, [
+    staffList,
+    data?.sales,
+    data?.sachetIssuance,
+    isRestrictedStaff,
+    roleFilter,
+    currentUserId,
+    currentRoleId,
+    session,
+  ]);
 
   // Aggregate daily transactions matching intake and issuance by date
   const dailyAuditData = useMemo(() => {
@@ -232,10 +484,14 @@ export function ReportsModule({ data = {}, session = {} }) {
       <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
         <div>
           <p className="font-display font-800 text-2xl text-[#0B3B45]">
-            {isDriver ? "Driver Delivery Portal" : "Reports & Delivery Drivers"}
+            {isDriver
+              ? "Driver Delivery Portal"
+              : isCashier
+                ? "Cashier Sales Portal"
+                : "Reports, Drivers & Cashiers"}
           </p>
           <p className="text-sm text-[#5B6B68]">
-            Delivery performance, truck logs, and periodic revenue analytics.
+            Driver and cashier performance, verification status, handovers, and periodic revenue analytics.
           </p>
         </div>
 
@@ -258,10 +514,10 @@ export function ReportsModule({ data = {}, session = {} }) {
                   : "text-gray-600"
               }`}
             >
-              Driver Dashboard
+              Staff Dashboard
             </button>
 
-            {!isDriver && (
+            {!isRestrictedStaff && (
               <button
                 type="button"
                 onClick={() => setActiveTab("ledger")}
@@ -296,62 +552,150 @@ export function ReportsModule({ data = {}, session = {} }) {
       <div id="printable-area" className="space-y-5">
         {activeTab === "drivers" && (
           <div className="space-y-5">
+            {!isRestrictedStaff && (
+              <div className="flex flex-wrap items-center gap-2 no-print">
+                <button
+                  type="button"
+                  onClick={() => {
+                    setRoleFilter("all");
+                    setFilterPerson("all");
+                  }}
+                  className={`px-3 py-1.5 rounded-xl text-xs font-bold border ${
+                    roleFilter === "all"
+                      ? "bg-[#0B3B45] text-white border-[#0B3B45]"
+                      : "bg-white text-[#0B3B45] border-[#DDE3DA]"
+                  }`}
+                >
+                  All Staff ({staffList.length})
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setRoleFilter("driver");
+                    setFilterPerson("all");
+                  }}
+                  className={`px-3 py-1.5 rounded-xl text-xs font-bold border ${
+                    roleFilter === "driver"
+                      ? "bg-[#0B3B45] text-white border-[#0B3B45]"
+                      : "bg-white text-[#0B3B45] border-[#DDE3DA]"
+                  }`}
+                >
+                  Drivers ({driversList.length})
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setRoleFilter("cashier");
+                    setFilterPerson("all");
+                  }}
+                  className={`px-3 py-1.5 rounded-xl text-xs font-bold border ${
+                    roleFilter === "cashier"
+                      ? "bg-[#0B3B45] text-white border-[#0B3B45]"
+                      : "bg-white text-[#0B3B45] border-[#DDE3DA]"
+                  }`}
+                >
+                  Cashiers ({cashiersList.length})
+                </button>
+              </div>
+            )}
+
             <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-4">
-              {driverStats.length === 0 ? (
+              {staffStats.length === 0 ? (
                 <div className="col-span-full bg-white p-8 rounded-2xl border border-[#DDE3DA] text-center text-gray-500">
-                  No active driver profile or delivery history found for this
-                  session.
+                  No active driver or cashier profile found for this session.
                 </div>
               ) : (
-                driverStats.map((driver) => (
+                staffStats.map((person) => (
                   <div
-                    key={driver.id || driver.userId || driver.name}
+                    key={`${person._role}-${person.id || person.userId || person.name}`}
                     className="bg-white p-5 rounded-2xl border border-[#DDE3DA] shadow-sm space-y-4"
                   >
                     <div className="flex items-center justify-between border-b border-[#EDEFEA] pb-3">
                       <div className="flex items-center gap-2.5">
                         <div className="w-9 h-9 rounded-xl bg-[#0B3B45] flex items-center justify-center text-white">
-                          <Truck size={18} />
+                          {person._role === "cashier" ? (
+                            <Wallet size={18} />
+                          ) : (
+                            <Truck size={18} />
+                          )}
                         </div>
                         <div>
                           <p className="font-bold text-[#0B3B45] text-sm">
-                            {driver.name}
+                            {person.name}
                           </p>
                           <p className="text-[11px] font-mono text-[#5B6B68]">
-                            Reg: {driver.truckNo || "N/A"}
+                            {person._role === "cashier"
+                              ? "POS / Counter Desk"
+                              : `Reg: ${person.truckNo || "N/A"}`}
                           </p>
                         </div>
                       </div>
-                      <span className="px-2 py-0.5 text-[10px] font-bold rounded-full bg-green-100 text-green-800">
-                        Active Truck
+                      <span
+                        className={`px-2 py-0.5 text-[10px] font-bold rounded-full ${
+                          person._role === "cashier"
+                            ? "bg-sky-100 text-sky-800"
+                            : "bg-green-100 text-green-800"
+                        }`}
+                      >
+                        {person.roleLabel}
                       </span>
                     </div>
 
                     <div className="grid grid-cols-2 gap-2 text-xs">
                       <div className="bg-[#F7F8F5] p-2.5 rounded-lg">
                         <p className="text-gray-500 font-semibold text-[10px]">
-                          Today Dispatched
+                          Today Verified Bags
                         </p>
                         <p className="font-mono font-bold text-sm text-[#0B3B45]">
-                          {fmt(driver.todayBags, 0)} bags
+                          {fmt(person.todayBags, 0)} bags
                         </p>
                       </div>
                       <div className="bg-[#F7F8F5] p-2.5 rounded-lg">
                         <p className="text-gray-500 font-semibold text-[10px]">
-                          Total Sold Volume
+                          Verified Sold Volume
                         </p>
                         <p className="font-mono font-bold text-sm text-[#1C8C9E]">
-                          {fmt(driver.totalBags, 0)} bags
+                          {fmt(person.totalBags, 0)} bags
                         </p>
                       </div>
                     </div>
 
+                    <div className="grid grid-cols-2 gap-2 text-[11px]">
+                      <div className="bg-amber-50/70 border border-amber-200 px-2.5 py-2 rounded-lg">
+                        <p className="text-amber-800 font-semibold">
+                          Pending ({person.pendingCount})
+                        </p>
+                        <p className="font-mono font-bold text-amber-950">
+                          {fmtGHS(person.pendingRevenue)}
+                        </p>
+                      </div>
+                      <div className="bg-slate-50 border border-slate-200 px-2.5 py-2 rounded-lg">
+                        <p className="text-slate-700 font-semibold">
+                          Open Handover
+                        </p>
+                        <p className="font-mono font-bold text-slate-900">
+                          {fmt(person.openHandoverBags, 0)} bags
+                        </p>
+                      </div>
+                    </div>
+
+                    {person.disputedCount > 0 && (
+                      <div className="bg-red-50 border border-red-200 px-3 py-2 rounded-xl flex justify-between items-center text-xs">
+                        <span className="font-semibold text-red-800">
+                          Disputed ({person.disputedCount})
+                        </span>
+                        <span className="font-mono font-bold text-red-900">
+                          {fmtGHS(person.disputedRevenue)}
+                        </span>
+                      </div>
+                    )}
+
                     <div className="bg-[#EAF3F1] p-3 rounded-xl border border-[#BFDCD6] flex justify-between items-center">
                       <span className="text-xs font-semibold text-[#0B3B45]">
-                        Lifetime Revenue
+                        Verified Lifetime Revenue
                       </span>
                       <span className="font-mono font-extrabold text-sm text-[#2A6E4A]">
-                        {fmtGHS(driver.totalRevenue)}
+                        {fmtGHS(person.totalRevenue)}
                       </span>
                     </div>
                   </div>
@@ -361,48 +705,87 @@ export function ReportsModule({ data = {}, session = {} }) {
           </div>
         )}
 
-        {activeTab === "ledger" && !isDriver && (
+        {activeTab === "ledger" && !isRestrictedStaff && (
           <div className="space-y-5">
-            <div className="flex justify-between items-center no-print">
-              <span className="text-xs font-bold text-[#0B3B45]">
-                Filter Driver:
-              </span>
-              <select
-                value={filterDriver}
-                onChange={(e) => setFilterDriver(e.target.value)}
-                className="inp w-60"
-              >
-                <option value="all">All Delivery Truck Drivers</option>
-                {driversList.map((d) => (
-                  <option key={d.id || d.userId} value={d.id || d.userId}>
-                    {d.name}
-                  </option>
-                ))}
-              </select>
+            <div className="flex flex-wrap justify-between items-center gap-3 no-print">
+              <div className="flex flex-wrap items-center gap-2">
+                <span className="text-xs font-bold text-[#0B3B45]">Role:</span>
+                <select
+                  value={roleFilter}
+                  onChange={(e) => {
+                    setRoleFilter(e.target.value);
+                    setFilterPerson("all");
+                  }}
+                  className="inp w-36"
+                >
+                  <option value="all">All Staff</option>
+                  <option value="driver">Drivers</option>
+                  <option value="cashier">Cashiers</option>
+                </select>
+
+                <span className="text-xs font-bold text-[#0B3B45] ml-2">
+                  Staff:
+                </span>
+                <select
+                  value={filterPerson}
+                  onChange={(e) => setFilterPerson(e.target.value)}
+                  className="inp w-56"
+                >
+                  <option value="all">All Drivers & Cashiers</option>
+                  {selectablePeople.map((p) => (
+                    <option key={p.id || p.userId} value={p.id || p.userId}>
+                      {p.name} ({String(p.role || p._role || "").toLowerCase()})
+                    </option>
+                  ))}
+                </select>
+
+                <span className="text-xs font-bold text-[#0B3B45] ml-2">
+                  Status:
+                </span>
+                <select
+                  value={statusFilter}
+                  onChange={(e) => setStatusFilter(e.target.value)}
+                  className="inp w-40"
+                >
+                  <option value="all">All Statuses</option>
+                  <option value="verified">Verified</option>
+                  <option value="pending">Pending</option>
+                  <option value="disputed">Disputed</option>
+                </select>
+              </div>
+
+              <div className="flex items-center gap-3 text-xs font-mono">
+                <span className="text-amber-800">
+                  Pending: {fmtGHS(metrics.pendingTotal)}
+                </span>
+                <span className="text-red-700">
+                  Disputed: {fmtGHS(metrics.disputedTotal)}
+                </span>
+              </div>
             </div>
 
             <div className="grid grid-cols-2 lg:grid-cols-4 gap-3">
               <StatCard
                 icon={Truck}
-                label="Daily Sales"
+                label="Verified Daily Sales"
                 value={fmtGHS(metrics.daily)}
                 accent="#1C8C9E"
               />
               <StatCard
                 icon={Calendar}
-                label="Weekly Sales (7-Day)"
+                label="Verified Weekly (7-Day)"
                 value={fmtGHS(metrics.weekly)}
                 accent="#2A6E4A"
               />
               <StatCard
                 icon={TrendingUp}
-                label="Monthly Sales"
+                label="Verified Monthly Sales"
                 value={fmtGHS(metrics.monthly)}
                 accent="#E8A23D"
               />
               <StatCard
                 icon={Wallet}
-                label="Annual Sales"
+                label="Verified Annual Sales"
                 value={fmtGHS(metrics.annual)}
                 accent="#0B3B45"
               />
@@ -410,38 +793,71 @@ export function ReportsModule({ data = {}, session = {} }) {
 
             <div className="bg-white p-5 rounded-2xl border border-[#DDE3DA] overflow-x-auto">
               <p className="font-bold text-[#0B3B45] mb-3">
-                Sales Ledger by Truck Driver
+                Sales Ledger by Driver & Cashier
               </p>
               <table className="w-full text-xs">
                 <thead>
                   <tr className="bg-[#F7F8F5] text-left">
                     <th className="p-2">Date</th>
-                    <th className="p-2">Driver / Truck</th>
+                    <th className="p-2">Staff</th>
+                    <th className="p-2">Role</th>
                     <th className="p-2">Customer</th>
+                    <th className="p-2">Channel Ref</th>
+                    <th className="p-2">Status</th>
                     <th className="p-2 text-right">Bags Sold</th>
-                    <th className="p-2 text-right">Total Amount</th>
+                    <th className="p-2 text-right">Amount</th>
                   </tr>
                 </thead>
                 <tbody>
                   {salesFiltered.map((s, idx) => {
-                    const drv = driversList.find(
-                      (d) => d.id === s.driverId || d.userId === s.driverId,
+                    const matchedStaff = staffList.find((p) =>
+                      recordMatchesPerson(s, p, getPersonIds(p)),
                     );
-                    const total = s.totalAmount ?? s.amountPaid ?? s.amount ?? 0;
+                    const status = getVerificationStatus(s);
+                    const amount = getSaleAmount(s);
+                    const roleText = matchedStaff
+                      ? matchedStaff._role === "cashier"
+                        ? "Cashier"
+                        : "Driver"
+                      : s?.cashierId
+                        ? "Cashier"
+                        : s?.driverId
+                          ? "Driver"
+                          : "Direct";
                     return (
                       <tr key={s.id || idx} className="border-t">
                         <td className="p-2 font-mono">{s.date || "—"}</td>
                         <td className="p-2 font-semibold text-blue-900">
-                          {drv?.name || s.driverName || "Direct Factory Sale"}
+                          {matchedStaff?.name ||
+                            s.cashierName ||
+                            s.driverName ||
+                            s.broughtByName ||
+                            s.recordedBy ||
+                            "Direct Factory Sale"}
                         </td>
+                        <td className="p-2 text-gray-600">{roleText}</td>
                         <td className="p-2">
                           {s.customer ?? s.customerName ?? "—"}
+                        </td>
+                        <td className="p-2 font-mono text-gray-600">
+                          {s.channelRef || "—"}
+                        </td>
+                        <td className="p-2">
+                          <VerificationBadge status={status} />
                         </td>
                         <td className="p-2 text-right font-mono">
                           {s.bagsSold ?? s.qty ?? 0}
                         </td>
-                        <td className="p-2 text-right font-mono font-bold text-green-800">
-                          {fmtGHS(total)}
+                        <td
+                          className={`p-2 text-right font-mono font-bold ${
+                            status === "verified"
+                              ? "text-green-800"
+                              : status === "pending"
+                                ? "text-amber-800"
+                                : "text-red-700"
+                          }`}
+                        >
+                          {fmtGHS(amount)}
                         </td>
                       </tr>
                     );

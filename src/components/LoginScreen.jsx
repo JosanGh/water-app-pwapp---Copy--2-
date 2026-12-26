@@ -1,12 +1,13 @@
 import React, { useEffect, useState } from "react";
 import { Droplets, LogOut, Mail } from "lucide-react";
 import { RedeemTokenModal } from "../components/subscriptions/RedeemTokenModal";
-import { PaystackSubscriptionCheckout } from "../components/subscriptions/PaystackSubscriptionCheckout";
+import { WorkspaceSubscriptionLink } from "../components/subscriptions/WorkspaceSubscriptionProvider";
 import { getSupabaseStatus, signOut, supabase } from "../lib/supabaseClient";
 import { isValidOfflinePin } from "../lib/storage";
-import { TermsAndPolicy } from "./water-factory/TermsAndPolicy";
+import { POLICY_VERSION, TermsAndPolicy } from "./water-factory/TermsAndPolicy";
 import { PRODUCT_OPTIONS, PRODUCTS } from "../config/products";
 import manasLogo from "../assets/images/ManasXplorer-logo.jpg";
+import { PolicyConsentCheckbox } from "./common/PolicyCheck";
 
 const SCHOOL_STAGE_LABELS = {
   creche_kg: "Creche / KG",
@@ -56,8 +57,6 @@ export function LoginScreen({
   onRegisterSchoolCategory,
   onJoinOrganization,
   onSubscriptionRedeemed = null,
-  subscriptionProductId = null,
-  onSubscriptionPaid = null,
   onUpdatePassword,
   onLogout = null,
   offlineAccessAvailable = false,
@@ -87,6 +86,8 @@ export function LoginScreen({
   const [message, setMessage] = useState("");
   const [formError, setFormError] = useState("");
   const [busy, setBusy] = useState(false);
+
+  const [acceptedTerms, setAcceptedTerms] = useState(false);
 
   const [isTokenModalOpen, setIsTokenModalOpen] = useState(false);
   const configured = getSupabaseStatus().configured;
@@ -201,6 +202,7 @@ export function LoginScreen({
         cleanLastName,
         selectedWorkspaceProduct,
         selectedSchoolCategory,
+        POLICY_VERSION,
       ),
     );
   };
@@ -213,7 +215,7 @@ export function LoginScreen({
       setFormError("Enter your full name and company invite code.");
       return;
     }
-    run(() => onJoinOrganization(cleanCode, cleanName));
+    run(() => onJoinOrganization(cleanCode, cleanName, POLICY_VERSION));
   };
 
   const handleSignOutWorkspace = () => {
@@ -333,6 +335,12 @@ export function LoginScreen({
                 required
               />
             </label>
+            <PolicyConsentCheckbox
+              checked={acceptedTerms}
+              onChange={setAcceptedTerms}
+              onOpenPolicy={() => switchView("terms")}
+              actionLabel="joining this workspace"
+            />
             {(error || formError) && (
               <p className="text-xs font-semibold text-[#C4472F]">
                 {formError || error}
@@ -341,7 +349,7 @@ export function LoginScreen({
             <button
               type="submit"
               className="btn-primary w-full py-2.5"
-              disabled={busy || !configured}
+              disabled={busy || !acceptedTerms || !configured}
             >
               {busy ? "Joining…" : "Join company"}
             </button>
@@ -388,7 +396,9 @@ export function LoginScreen({
                 {requiresSchoolCategoryRegistration
                   ? `${companyName} must register exactly one preferred school category before activation. Other categories require a separate workspace and subscription.`
                   : organizationId
-                  ? `${companyName} cannot access operations while its subscription is ${subscriptionStatus || "inactive"}.`
+                  ? organizationRole === "owner"
+                    ? `${companyName} does not currently have an active subscription (${subscriptionStatus || "not subscribed"}). Subscribe or renew to restore workspace access.`
+                    : "Workspace is locked. Contact the owner or your employer to restore access."
                   : "A subscription is required before a new workspace can access operations."}
                 {!requiresSchoolCategoryRegistration && schoolCategoryLabel
                   ? ` This subscription is for ${schoolCategoryLabel} only.`
@@ -486,11 +496,9 @@ export function LoginScreen({
                   organizationRole === "owner" &&
                   !requiresSchoolCategoryRegistration && (
                   <>
-                    <PaystackSubscriptionCheckout
-                      organizationId={organizationId}
-                      productId={subscriptionProductId || workspaceProductId}
-                      onSubscriptionSuccess={onSubscriptionPaid}
-                      showToast={showToast}
+                    <WorkspaceSubscriptionLink
+                      label={`Subscribe to ${companyName || "this workspace"}`}
+                      className="w-full"
                     />
                     <button
                       type="button"
@@ -505,7 +513,7 @@ export function LoginScreen({
                   organizationRole !== "owner" &&
                   !requiresSchoolCategoryRegistration && (
                   <p className="text-xs text-gray-600 dark:text-gray-300">
-                    Ask the company owner to redeem the subscription token.
+                    Ask the company owner to subscribe or renew this workspace.
                   </p>
                 )}
               </div>
@@ -605,10 +613,15 @@ export function LoginScreen({
                     {message}
                   </p>
                 )}
+                <PolicyConsentCheckbox
+                  checked={acceptedTerms}
+                  onChange={setAcceptedTerms}
+                  onOpenPolicy={() => switchView("terms")}
+                />
                 <button
                   type="submit"
                   className="btn-primary w-full py-2.5"
-                  disabled={busy || !configured}
+                  disabled={busy || !acceptedTerms || !configured}
                 >
                   {busy ? "Creating…" : "Create company"}
                 </button>
@@ -619,6 +632,7 @@ export function LoginScreen({
                     setFormError("");
                     setMessage("");
                   }}
+                  disabled={!acceptedTerms || busy}
                   className="w-full text-xs text-[#0B3B45] hover:underline"
                 >
                   Join an existing company with an invite code

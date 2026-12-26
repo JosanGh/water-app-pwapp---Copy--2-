@@ -51,6 +51,7 @@ supabase-keys.json
 # 4. Databases, Local Storage & Dumps
 # ==============================================================================
 *.db
+*.sql
 *.sqlite
 *.sqlite3
 *.sqlite-journal

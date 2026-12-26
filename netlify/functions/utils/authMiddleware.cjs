@@ -10,6 +10,29 @@ function jsonResponse(statusCode, body) {
   };
 }
 
+function getSupabaseAuthConfig() {
+  const url = process.env.SUPABASE_URL || process.env.VITE_SUPABASE_URL;
+  const anonKey =
+    process.env.SUPABASE_ANON_KEY || process.env.VITE_SUPABASE_ANON_KEY;
+
+  if (!url || !anonKey) {
+    return { error: "missing" };
+  }
+
+  try {
+    const parsedUrl = new URL(url);
+    if (
+      !["http:", "https:"].includes(parsedUrl.protocol) ||
+      !parsedUrl.hostname
+    ) {
+      return { error: "invalid_url" };
+    }
+    return { url: parsedUrl.origin, anonKey };
+  } catch {
+    return { error: "invalid_url" };
+  }
+}
+
 const withAuth = (handler) => {
   return async (event, context) => {
     if (event.httpMethod !== "POST") {
@@ -27,31 +50,58 @@ const withAuth = (handler) => {
     }
 
     const token = bearerMatch[1].trim();
-    const supabaseUrl =
-      process.env.SUPABASE_URL || process.env.VITE_SUPABASE_URL;
-    const supabaseAnonKey =
-      process.env.SUPABASE_ANON_KEY || process.env.VITE_SUPABASE_ANON_KEY;
-
-    if (!supabaseUrl || !supabaseAnonKey) {
+    const authConfig = getSupabaseAuthConfig();
+    if (authConfig.error) {
       console.error(
-        "Critical Error: SUPABASE_URL or SUPABASE_ANON_KEY environment variable is missing.",
+        authConfig.error === "missing"
+          ? "Supabase Auth configuration is missing SUPABASE_URL or SUPABASE_ANON_KEY."
+          : "Supabase Auth configuration has an invalid SUPABASE_URL.",
       );
       return jsonResponse(500, {
-        error: "Internal server configuration error.",
+        error:
+          authConfig.error === "missing"
+            ? "Internal server configuration error."
+            : "Server authentication configuration is invalid.",
       });
     }
 
     let user;
+    let supabase;
     try {
-      const supabase = createClient(supabaseUrl, supabaseAnonKey, {
+      supabase = createClient(authConfig.url, authConfig.anonKey, {
         auth: { persistSession: false, autoRefreshToken: false },
       });
+    } catch (error) {
+      console.error(
+        "Supabase Auth client initialization failed:",
+        error?.name || "Error",
+        error?.message || "Unknown initialization error",
+      );
+      return jsonResponse(500, {
+        error: "Server authentication configuration is invalid.",
+      });
+    }
+
+    try {
       const { data, error } = await supabase.auth.getUser(token);
 
       if (error || !data?.user) {
         const message = String(error?.message || "").toLowerCase();
         if (message.includes("expired")) {
           return jsonResponse(401, { error: "TokenExpired" });
+        }
+        if (
+          Number(error?.status) >= 500 ||
+          error?.name === "AuthRetryableFetchError"
+        ) {
+          console.error(
+            "Supabase Auth returned a server error while validating a session:",
+            error?.status || "unknown status",
+            error?.message || "Unknown Supabase Auth error",
+          );
+          return jsonResponse(503, {
+            error: "Supabase Auth is temporarily unavailable. Please retry.",
+          });
         }
         return jsonResponse(401, {
           error: "Malformed, expired, or invalid token.",
@@ -60,9 +110,15 @@ const withAuth = (handler) => {
 
       user = data.user;
     } catch (error) {
-      console.error("Auth Verification Failure:", error?.message || error);
-      return jsonResponse(500, {
-        error: "Internal server authentication error",
+      console.error(
+        "Supabase Auth request failed while validating a session:",
+        error?.name || "Error",
+        error?.message || "Unknown request error",
+        error?.cause?.message || "",
+      );
+      return jsonResponse(503, {
+        error:
+          "Could not reach Supabase Auth to validate your session. Check the server Supabase URL and retry.",
       });
     }
 

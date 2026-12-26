@@ -1386,6 +1386,24 @@ export async function getOrganization(
   };
 }
 
+export const SUBSCRIPTION_GRACE_PERIOD_MS = 7 * 24 * 60 * 60 * 1000;
+
+export function getOrganizationSubscriptionAccessEnd(organization) {
+  const subscription = organization?.productSubscription || organization || {};
+  const graceUntil = subscription.graceUntil ?? organization?.graceUntil;
+  const expiresAt = subscription.expiresAt ?? organization?.expiresAt;
+
+  if (graceUntil) {
+    const graceEnd = new Date(graceUntil).getTime();
+    return Number.isFinite(graceEnd) ? graceEnd : null;
+  }
+  if (expiresAt) {
+    const expiry = new Date(expiresAt).getTime();
+    return Number.isFinite(expiry) ? expiry + SUBSCRIPTION_GRACE_PERIOD_MS : null;
+  }
+  return null;
+}
+
 export function organizationHasSubscriptionAccess(
   organization,
   now = Date.now(),
@@ -1396,8 +1414,6 @@ export function organizationHasSubscriptionAccess(
   const status =
     subscription.subscriptionStatus ?? organization?.subscriptionStatus;
 
-  const expiresAt = subscription.expiresAt ?? organization?.expiresAt;
-  const graceUntil = subscription.graceUntil ?? organization?.graceUntil;
   const trialEndsAt =
     subscription.trialEndsAt ?? organization?.trialEndsAt;
 
@@ -1408,13 +1424,16 @@ export function organizationHasSubscriptionAccess(
 
   if (status === "one_time") return true;
 
-  if (status === "active") {
-    const effectiveExpiry = graceUntil || expiresAt;
-
-    if (!effectiveExpiry) return true;
-
-    const expiry = new Date(effectiveExpiry).getTime();
-    return Number.isFinite(expiry) && now <= expiry;
+  if (["active", "grace_period", "expired"].includes(status)) {
+    const accessEnd = getOrganizationSubscriptionAccessEnd(organization);
+    const hasConfiguredEnd = Boolean(
+      subscription.graceUntil ??
+        organization?.graceUntil ??
+        subscription.expiresAt ??
+        organization?.expiresAt,
+    );
+    if (accessEnd === null) return status === "active" && !hasConfiguredEnd;
+    return now <= accessEnd;
   }
 
   return false;
@@ -1446,6 +1465,26 @@ export async function createOrganization(
     throw new Error("Workspace creation completed without returning an ID.");
   }
   return getOrganization(userId, productId, organizationId);
+}
+
+export async function recordOrganizationTermsAcceptance(
+  organizationId,
+  termsVersion,
+) {
+  const client = requireClient();
+  const cleanVersion = String(termsVersion || "").trim();
+  if (!organizationId || !cleanVersion || cleanVersion.length > 64) {
+    throw new Error("A workspace and valid terms version are required.");
+  }
+
+  const { error } = await client.rpc(
+    "record_organization_terms_acceptance",
+    {
+      p_organization_id: organizationId,
+      p_terms_version: cleanVersion,
+    },
+  );
+  if (error) throw error;
 }
 
 export async function registerSchoolWorkspaceCategory(
@@ -1510,12 +1549,128 @@ export async function createOrganizationInvite(organizationId, email, role) {
   return data;
 }
 
-export async function acceptOrganizationInvite(code, fullName) {
+export async function acceptOrganizationInvite(code, fullName, termsVersion) {
   const client = requireClient();
-  const { error } = await client.rpc("accept_organization_invite", {
+  const cleanVersion = String(termsVersion || "").trim();
+  if (!cleanVersion || cleanVersion.length > 64) {
+    throw new Error("A valid terms version is required to join a workspace.");
+  }
+
+  const { error } = await client.rpc("accept_organization_invite_with_terms", {
     p_code: code.trim(),
     p_full_name: fullName.trim(),
+    p_terms_version: cleanVersion,
   });
+  if (error) throw error;
+}
+
+const ORGANIZATION_INVITE_COLUMNS =
+  "code, email, role, expires_at, accepted_at, revoked_at, created_at";
+
+function normalizeOrganizationInviteRow(row) {
+  if (!row) return null;
+  const expiresMs = row.expires_at ? Date.parse(row.expires_at) : NaN;
+  const isExpired = Number.isFinite(expiresMs) && expiresMs <= Date.now();
+  const status = row.revoked_at
+    ? "revoked"
+    : row.accepted_at
+      ? "accepted"
+      : isExpired
+        ? "expired"
+        : "pending";
+
+  return {
+    ...row,
+    id: row.code,
+    status,
+  };
+}
+
+export async function listOrganizationInvites(organizationId) {
+  if (!supabase || !organizationId) return [];
+  const client = requireClient();
+  const { data, error } = await client
+    .from("organization_invites")
+    .select(ORGANIZATION_INVITE_COLUMNS)
+    .eq("organization_id", organizationId)
+    .order("created_at", { ascending: false });
+  if (error) throw error;
+  return (data || []).map(normalizeOrganizationInviteRow);
+}
+
+export async function updateOrganizationInviteRole(inviteCode, role) {
+  if (!supabase || !inviteCode) throw new Error("Missing invite code.");
+  const client = requireClient();
+  const { data, error } = await client
+    .from("organization_invites")
+    .update({ role })
+    .eq("code", inviteCode)
+    .is("accepted_at", null)
+    .is("revoked_at", null)
+    .select(ORGANIZATION_INVITE_COLUMNS)
+    .single();
+  if (error) throw error;
+  return normalizeOrganizationInviteRow(data);
+}
+
+export async function revokeOrganizationInvite(inviteCode) {
+  if (!supabase || !inviteCode) throw new Error("Missing invite code.");
+  const client = requireClient();
+  const revokedAt = new Date().toISOString();
+  const { data, error } = await client
+    .from("organization_invites")
+    .update({ revoked_at: revokedAt })
+    .eq("code", inviteCode)
+    .is("accepted_at", null)
+    .is("revoked_at", null)
+    .select(ORGANIZATION_INVITE_COLUMNS)
+    .single();
+  if (error) throw error;
+  return normalizeOrganizationInviteRow(data);
+}
+
+const ORGANIZATION_MEMBERSHIP_COLUMNS = "user_id, full_name, role";
+
+export async function listOrganizationMemberships(organizationId) {
+  if (!supabase || !organizationId) return [];
+  const client = requireClient();
+  const { data, error } = await client
+    .from("organization_memberships")
+    .select(ORGANIZATION_MEMBERSHIP_COLUMNS)
+    .eq("organization_id", organizationId)
+    .order("full_name");
+  if (error) throw error;
+  return (data || []).map((member) => ({
+    id: member.user_id,
+    userId: member.user_id,
+    name: member.full_name,
+    role: member.role,
+  }));
+}
+
+export async function verifyCurrentUserPassword(email, password) {
+  const client = requireClient();
+  const cleanEmail = String(email || "").trim();
+  if (!cleanEmail || !password) {
+    throw new Error("Enter your account email and password to confirm.");
+  }
+  const { error } = await client.auth.signInWithPassword({
+    email: cleanEmail,
+    password,
+  });
+  if (error) throw error;
+}
+
+export async function removeOrganizationMembership(organizationId, userId) {
+  if (!organizationId || !userId) {
+    throw new Error("Organization and member are required.");
+  }
+  const client = requireClient();
+  const { error } = await client
+    .from("organization_memberships")
+    .delete()
+    .eq("organization_id", organizationId)
+    .eq("user_id", userId);
   if (error) throw error;
 }
 
@@ -1546,6 +1701,7 @@ const RECORD_COLLECTIONS = [
   "productionRuns",
   "sales",
   "debtPayments",
+  "creditPaybacks",
   "expenses",
   "adminExpenses",
   "bankDeposits",
@@ -1672,7 +1828,7 @@ function recordCollectionItems(data, collection, productId) {
             createdByUserId: product.createdByUserId,
             recordUpdatedAt: product.recordUpdatedAt,
           };
-        return productId === "pharmacy"
+        return productId === PRODUCTS.pharmacy.id
           ? {
               id: product.id,
               ...syncMetadata,
@@ -1691,7 +1847,7 @@ function recordCollectionItems(data, collection, productId) {
       };
       delete catalogRecord.catalogRecordMetadata;
       delete catalogRecord.inventoryRecordMetadata;
-      if (productId === "pharmacy") {
+      if (productId === PRODUCTS.pharmacy.id) {
         catalogRecord.batches = (product.batches || []).map((batch) => {
           const catalogBatch = { ...batch };
           delete catalogBatch.qtyAvailable;
@@ -2236,9 +2392,7 @@ export async function fetchFromSupabase(organization) {
         // Inside fetchFromSupabase() when row.collection === "organizationSettings"
         const prevBagTypes = Array.isArray(tenantData.bagTypes) ? tenantData.bagTypes : [];
         const prevRollTypes = Array.isArray(tenantData.rollTypes) ? tenantData.rollTypes : [];
-        if (row.data && typeof row.data === "object" && !Array.isArray(row.data)) {
-          Object.assign(tenantData, row.data);
-        }
+
         if (!Array.isArray(tenantData.bagTypes) || (tenantData.bagTypes.length === 0 && prevBagTypes.length > 0)) {
           tenantData.bagTypes = prevBagTypes;
         }
@@ -2308,7 +2462,7 @@ export async function fetchFromSupabase(organization) {
 
             if (row.collection === "productCatalog") {
               Object.assign(product, recordData);
-              if (organization.productId === "pharmacy") {
+              if (organization.productId === PRODUCTS.pharmacy.id) {
                 product.batches = mergePharmacyBatches(
                   recordData.batches || [],
                   product.batches || [],
@@ -2316,7 +2470,7 @@ export async function fetchFromSupabase(organization) {
               }
             } else {
               const inventoryRecord =
-                organization.productId === "pharmacy"
+                organization.productId === PRODUCTS.pharmacy.id
                   ? {
                       id: row.record_id,
                       batches: (recordData.batches || []).map((batch) => ({
@@ -2331,7 +2485,7 @@ export async function fetchFromSupabase(organization) {
               const legacyCatalog = { ...recordData };
               delete legacyCatalog.id;
               delete legacyCatalog.stockQty;
-              if (organization.productId === "pharmacy") {
+              if (organization.productId === PRODUCTS.pharmacy.id) {
                 legacyCatalog.batches = (recordData.batches || []).map(
                   (batch) => {
                     const catalogBatch = { ...batch };
@@ -2354,7 +2508,7 @@ export async function fetchFromSupabase(organization) {
                   recordUpdatedAt: null,
                 };
               }
-              if (organization.productId === "pharmacy") {
+              if (organization.productId === PRODUCTS.pharmacy.id) {
                 inventoryRecord.batches = mergePharmacyBatches(
                   product.batches || [],
                   inventoryRecord.batches,

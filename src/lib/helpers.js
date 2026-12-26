@@ -112,6 +112,10 @@ export function computeFinishedGoods(data = {}) {
     (s, r) => s + (Number(r.bagsSold) || 0),
     0,
   );
+  const creditBags = (data.sales || []).reduce(
+    (s, r) => s + (Number(r.creditBags) || 0),
+    0,
+  );
   const freeDistributedSales = (data.sales || []).reduce(
     (s, r) => s + (Number(r.freeBags) || 0),
     0,
@@ -129,17 +133,119 @@ export function computeFinishedGoods(data = {}) {
     0,
   );
 
+  const issuedHandoverBags = (data.sachetIssuance || []).reduce((sum, r) => {
+    if (r?.reconciled || String(r?.status || "").toUpperCase() === "RECONCILED") {
+      return sum;
+    }
+    if (r?.distributionType === "free") return sum; // already counted in sales.freeBags
+    return sum + (Number(r?.bagsIssued ?? r?.qty) || 0);
+  }, 0);
+
   return {
     totalProduced: produced,
     totalSold: sold,
+    totalCreditBags: creditBags,
     totalFreeDistributedSales: freeDistributedSales,
     totalSalesLeakage: salesLeakage,
     totalLeakages: prodLeakages + salesLeakage,
     totalFree: prodFree + freeDistributedSales,
+    issuedHandoverBags,
     availableForSale: Math.max(
       0,
-      produced - sold - freeDistributedSales - salesLeakage,
+      produced -
+        sold -
+        creditBags -
+        freeDistributedSales -
+        salesLeakage -
+        issuedHandoverBags,
     ),
+  };
+}
+
+export function computeFinishedGoodsWithIssuance(data = {}) {
+  return computeFinishedGoods(data);
+}
+
+export function computeCashBreakdown(data = {}) {
+  const isVerified = (entry) => {
+    const status = String(entry?.verificationStatus || "").toLowerCase();
+    // Legacy/owner/manager entries without a pending flag stay backward-compatible
+    return status !== "pending" && status !== "disputed";
+  };
+
+  const sumCashSales = (filterFn) =>
+    (data.sales || [])
+      .filter((s) => {
+        const method = String(s.method || s.paymentMethod || "").toLowerCase();
+        const isCash =
+          method === "cash" ||
+          (s.cashAmount !== undefined && Number(s.cashAmount) > 0);
+        return isCash && filterFn(s);
+      })
+      .reduce(
+        (sum, r) =>
+          sum +
+          (Number(r.cashAmount ?? r.amountPaid ?? r.amount ?? r.totalAmount) ||
+            0),
+        0,
+      );
+
+  const sumCashPaybacks = (filterFn) =>
+    (data.creditPaybacks || [])
+      .filter(
+        (p) =>
+          String(p.method || p.paymentMethod || "").toLowerCase() === "cash" &&
+          filterFn(p),
+      )
+      .reduce((sum, r) => sum + (Number(r.amount) || 0), 0);
+
+  const verifiedCashIn =
+    sumCashSales(isVerified) +
+    (data.debtPayments || [])
+      .filter(
+        (p) => String(p.method || p.paymentMethod || "").toLowerCase() === "cash",
+      )
+      .reduce((sum, r) => sum + (Number(r.amount) || 0), 0) +
+    sumCashPaybacks(isVerified);
+
+  const pendingCash =
+    sumCashSales(
+      (s) => String(s.verificationStatus || "").toLowerCase() === "pending",
+    ) +
+    sumCashPaybacks(
+      (p) => String(p.verificationStatus || "").toLowerCase() === "pending",
+    );
+
+  const managerExpenses = (data.expenses || []).reduce(
+    (s, e) => s + (Number(e.amount) || 0),
+    0,
+  );
+  const adminExpenses = (data.adminExpenses || []).reduce(
+    (s, e) => s + (Number(e.amount) || 0),
+    0,
+  );
+  const deposits = (data.bankDeposits || []).reduce(
+    (s, e) => s + (Number(e.amount) || 0),
+    0,
+  );
+  const adminDeposits = (data.adminbankDeposits || []).reduce(
+    (s, e) => s + (Number(e.amount) || 0),
+    0,
+  );
+
+  const verifiedCashOnHand =
+    Math.round(
+      (verifiedCashIn -
+        managerExpenses -
+        adminExpenses -
+        deposits -
+        adminDeposits) *
+        100,
+    ) / 100;
+
+  return {
+    verifiedCashOnHand,
+    pendingCash: Math.round(pendingCash * 100) / 100,
   };
 }
 
@@ -331,6 +437,10 @@ export function computeCashBalance(data = {}) {
     .filter((p) => (p.method || p.paymentMethod)?.toLowerCase() === "cash")
     .reduce((s, r) => s + (Number(r.amount) || 0), 0);
 
+  const creditPaybackCash = (data.creditPaybacks || [])
+    .filter((p) => (p.method || p.paymentMethod)?.toLowerCase() === "cash")
+    .reduce((s, r) => s + (Number(r.amount) || 0), 0);
+
   const managerExpenses = (data.expenses || []).reduce(
     (s, e) => s + (Number(e.amount) || 0),
     0,
@@ -351,7 +461,8 @@ export function computeCashBalance(data = {}) {
   return (
     Math.round(
       (cashSales +
-        debtCash -
+        debtCash +
+        creditPaybackCash -
         managerExpenses -
         adminExpenses -
         deposits -

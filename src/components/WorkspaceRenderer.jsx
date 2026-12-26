@@ -4,6 +4,7 @@ import { hasPermission } from "../config/roles";
 import { PRODUCTS } from "../config/products";
 import { isRouteAllowedForRole } from "./school/engine.ts";
 import { TermsAndPolicy } from "./water-factory/TermsAndPolicy";
+import { WorkspaceSubscriptionSettings } from "./subscriptions/WorkspaceSubscriptionProvider";
 
 // Keep workspace dashboards lazy-loaded. The browser loads a dashboard
 // only when its workspace/page is actually rendered.
@@ -422,6 +423,21 @@ export function WorkspaceRenderer({
                 }}
               />
             )}
+
+          {((organization.productId === PRODUCTS.water.id &&
+            activePage === "admin") ||
+            (organization.productId === PRODUCTS.electricalShop.id &&
+              activePage === "electrical:settings") ||
+            (organization.productId === PRODUCTS.supermarket.id &&
+              activePage === "supermarket:settings") ||
+            (organization.productId === PRODUCTS.pharmacy.id &&
+              activePage === "pharmacy:settings") ||
+            (organization.productId === PRODUCTS.school?.id &&
+              activePage === "school:settings") ||
+            (organization.productId === PRODUCTS.church?.id &&
+              activePage === "church:settings")) && (
+            <WorkspaceSubscriptionSettings />
+          )}
         </Suspense>
       </WorkspacePageBoundary>
     </>
