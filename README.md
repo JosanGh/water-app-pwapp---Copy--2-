@@ -24,6 +24,19 @@ Requirements: Node.js 20.19+ or 22.12+ and npm.
    can create email-bound, single-use invitations in Company Settings. Invited
    staff must sign up with that email, verify it, then enter the invite code.
 
+## Subscription payment function
+
+Subscription checkout runs in the Supabase Edge Function
+`subscription-payment`. For local function development, copy
+`supabase/functions/.env.example` to `supabase/functions/.env`, set the Paystack
+secret and public application URL, then run
+`supabase functions serve subscription-payment --env-file supabase/functions/.env`.
+For production, add `PAYSTACK_SECRET_KEY` and `PUBLIC_APP_URL` under Supabase
+Dashboard > Edge Functions > Secrets, then deploy with
+`supabase functions deploy subscription-payment`. Supabase supplies the project
+URL and API keys to the function runtime. The payment RPCs and their database
+schema must already be installed in the project.
+
 ## Tenant-record migration and rollout
 
 New operational reads and writes use `organization_records`, keyed by company,

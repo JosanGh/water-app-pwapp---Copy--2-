@@ -10,21 +10,29 @@ const PLAN_OPTIONS = [
 ];
 
 async function postPaymentAction(action, payload, accessToken) {
-  const response = await fetch("/.netlify/functions/subscription-payment", {
-    method: "POST",
-    headers: {
-      "Content-Type": "application/json",
-      Authorization: `Bearer ${accessToken}`,
+  const { data, error: invocationError } = await supabase.functions.invoke(
+    "subscription-payment",
+    {
+      body: { action, ...payload },
+      headers: { Authorization: `Bearer ${accessToken}` },
     },
-    body: JSON.stringify({ action, ...payload }),
-  });
-  const result = await response.json().catch(() => null);
-  if (!response.ok) {
+  );
+  if (invocationError) {
+    let result = null;
+    try {
+      result = await invocationError.context?.json();
+    } catch {
+      // The function may return an empty response for gateway-level errors.
+    }
+    const status = invocationError.context?.status;
     throw new Error(
-      result?.error || `Subscription payment request failed (${response.status}).`,
+      result?.error ||
+        (status
+          ? `Subscription payment request failed (${status}).`
+          : invocationError.message || "Could not reach the subscription payment function."),
     );
   }
-  return result;
+  return data;
 }
 
 export function PaystackSubscriptionCheckout({
