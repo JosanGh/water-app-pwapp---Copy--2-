@@ -42,8 +42,11 @@ function getPublishableKey() {
 
 function getSecretKey() {
   return (
-    getDefaultKey("SUPABASE_SECRET_KEYS") ||
+    // The finalization RPC checks auth.role() for the legacy service_role claim.
+    // Prefer an explicitly configured legacy JWT, then the platform alias.
+    Deno.env.get("PAYMENT_SERVICE_ROLE_KEY") ||
     Deno.env.get("SUPABASE_SERVICE_ROLE_KEY") ||
+    getDefaultKey("SUPABASE_SECRET_KEYS") ||
     ""
   );
 }

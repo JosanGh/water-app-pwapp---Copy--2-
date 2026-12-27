@@ -25,12 +25,15 @@ async function postPaymentAction(action, payload, accessToken) {
       // The function may return an empty response for gateway-level errors.
     }
     const status = invocationError.context?.status;
-    throw new Error(
+    const referenceNote = result?.reference
+      ? ` Payment reference: ${result.reference}.`
+      : "";
+    const message =
       result?.error ||
         (status
           ? `Subscription payment request failed (${status}).`
-          : "Could not reach the subscription payment function. Confirm it is deployed to this Supabase project and that the app uses the matching project URL."),
-    );
+          : "Could not reach the subscription payment function. Confirm it is deployed to this Supabase project and that the app uses the matching project URL.");
+    throw new Error(`${message}${referenceNote}`);
   }
   return data;
 }
