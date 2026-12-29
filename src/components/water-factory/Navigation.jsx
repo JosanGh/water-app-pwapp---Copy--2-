@@ -53,6 +53,7 @@ const WATER_NAV_ITEMS = [
   { id: "reports", label: "Reports & Drivers", icon: FileBarChart },
   { id: "admin", label: "Admin & Users", icon: KeyRound },
   { id: "audit", label: "Audit Trail", icon: ShieldCheck },
+  { id: "workspace:branches", label: "Sub-branches", icon: Network, roles: ["owner"] },
   {
     id: "overall-report",
     label: "Overall General Report",
@@ -104,6 +105,7 @@ const SUPERMARKET_NAV_ITEMS = [
     icon: FileText,
     roles: ["owner", "manager", "cashier", "driver"],
   },
+  { id: "workspace:branches", label: "Sub-branches", icon: Network, roles: ["owner"] },
 ];
 
 const PHARMACY_NAV_ITEMS = [
@@ -134,6 +136,7 @@ const PHARMACY_NAV_ITEMS = [
     icon: FileText,
     roles: ["owner", "manager", "cashier"],
   },
+  { id: "workspace:branches", label: "Sub-branches", icon: Network, roles: ["owner"] },
 ];
 
 const ELECTRICAL_NAV_ITEMS = [
@@ -142,6 +145,12 @@ const ELECTRICAL_NAV_ITEMS = [
     label: "Electrical Shop",
     icon: Zap,
     roles: ["owner", "manager", "cashier", "driver"],
+  },
+  {
+    id: "electrical:stock",
+    label: "Stock & Intake",
+    icon: Package,
+    roles: ["owner", "manager"],
   },
   {
     id: "audit",
@@ -155,6 +164,7 @@ const ELECTRICAL_NAV_ITEMS = [
     icon: FileText,
     roles: ["owner", "manager", "cashier", "driver"],
   },
+  { id: "workspace:branches", label: "Sub-branches", icon: Network, roles: ["owner"] },
 ];
 
 
@@ -1043,7 +1053,7 @@ export function TopBar({
               )
             }
         </div>
-        <div className="flex items-center gap-2">
+        <div ref={notifRef} className="relative flex items-center gap-2">
           <div className="text-right hidden sm:block">
             <p className="text-sm font-semibold">{session.name || "User"}</p>
             <span
@@ -1055,7 +1065,7 @@ export function TopBar({
           <div className="w-8 h-8 rounded-full bg-[#0B3B45] flex items-center justify-center text-white ml-1">
             <ShieldCheck size={14} />
           </div>
-          <div ref={notifRef} className="relative">
+          <div>
             <button
               type="button"
               onClick={handleOpenNotifications}
@@ -1072,7 +1082,7 @@ export function TopBar({
             {notifOpen && (
               <div className="absolute right-0 mt-2 w-80 max-w-[calc(100vw-2rem)] bg-white dark:bg-[#132025] rounded-xl border border-[#DDE3DA] dark:border-[#24363D] shadow-xl z-50 p-3">
                 <div className="flex items-center justify-between pb-2 border-b border-[#EDEFEA] dark:border-[#24363D]">
-                  <p className="font-bold text-xs text-[#0B3B45] dark:text-gray-100">
+                  <p className="min-w-0 break-words font-bold text-xs text-[#0B3B45] dark:text-gray-100">
                     {getProduct(productId)?.name || "Workspace"} Notifications
                   </p>
                   {notifications.length > 0 && (
@@ -1104,7 +1114,7 @@ export function TopBar({
                         className="p-2 bg-[#F7F8F5] dark:bg-[#0B1417] rounded text-xs border border-[#EDEFEA] dark:border-[#24363D] relative"
                       >
                         <div className="flex justify-between items-center gap-2">
-                          <p className="font-semibold text-[#0B3B45] dark:text-gray-100">
+                          <p className="min-w-0 break-words font-semibold text-[#0B3B45] dark:text-gray-100">
                             {n.title}
                           </p>
                           <span
@@ -1113,7 +1123,7 @@ export function TopBar({
                             {n.read ? "Read" : "New"}
                           </span>
                         </div>
-                        <p className="text-gray-600 dark:text-gray-300 mt-1">
+                        <p className="break-words text-gray-600 dark:text-gray-300 mt-1">
                           {n.msg}
                         </p>
                         <span className="text-[9px] text-gray-400 font-mono mt-1 block">
@@ -1173,7 +1183,7 @@ export function TopBar({
             </h2>
             <p className="text-sm text-[#5B6B68] dark:text-[#9BB0AE]">
               {offlineDialog !== "logout"
-                ? "Choose a 6-character PIN using letters and/or numbers. Avoid obvious repeated or sequential characters. It encrypts this company’s offline snapshot; it is not your account password."
+                ? "This saves an encrypted copy of your current workspace data on this device. Make sure the sync indicator says SYNCED before enabling it. Some live cloud screens, sign-in, invitations, subscriptions, and payments still need internet. Choose a 6-character PIN using letters and/or numbers; it is not your account password."
                 : "Enter your device PIN to encrypt your latest company data before signing out. You can unlock it later while offline."}
             </p>
             <label className="block text-xs font-semibold uppercase text-[#5B6B68] dark:text-[#9BB0AE]">

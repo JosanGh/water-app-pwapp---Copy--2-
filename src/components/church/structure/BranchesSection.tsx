@@ -36,6 +36,9 @@ export default function ChurchBranches({
     useState<ChurchBranch | null>(null);
   const [form, setForm] = useState<BranchForm>(emptyForm);
   const [errorMessage, setErrorMessage] = useState("");
+  const [paidBranchSlots, setPaidBranchSlots] = useState(0);
+  const activeBranchCount = branches.filter((branch) => branch.status === "active").length;
+  const branchLimit = 1 + paidBranchSlots;
 
   const notify = useCallback(
     (message: string, type = "success") => {
@@ -80,6 +83,16 @@ export default function ChurchBranches({
       if (error) throw error;
 
       setBranches((data ?? []) as ChurchBranch[]);
+      const { data: entitlement, error: entitlementError } = await client.rpc(
+        "get_workspace_branch_entitlement",
+        { p_organization_id: organizationId, p_product_id: "church" },
+      );
+      if (entitlementError) {
+        setPaidBranchSlots(0);
+      } else {
+        const row = Array.isArray(entitlement) ? entitlement[0] : entitlement;
+        setPaidBranchSlots(Math.max(0, Number(row?.paid_branch_count) || 0));
+      }
     } catch (error) {
       const message =
         error instanceof Error
@@ -126,6 +139,13 @@ export default function ChurchBranches({
     }
 
     const name = form.name.trim();
+
+    if (!editingBranch && activeBranchCount >= branchLimit) {
+      setErrorMessage(
+        `This organization has reached its ${branchLimit}-branch allowance. Purchase and have another branch add-on applied to continue.`,
+      );
+      return;
+    }
 
     if (!name) {
       setErrorMessage("Branch name is required.");
@@ -193,6 +213,13 @@ export default function ChurchBranches({
     const nextStatus =
       branch.status === "active" ? "inactive" : "active";
 
+    if (nextStatus === "active" && activeBranchCount >= branchLimit) {
+      setErrorMessage(
+        "One active sub-branch is included. Purchase and have a branch add-on applied before activating another branch.",
+      );
+      return;
+    }
+
     const confirmed = window.confirm(
       `${nextStatus === "inactive" ? "Deactivate" : "Activate"} "${branch.name}"?`,
     );
@@ -257,13 +284,17 @@ export default function ChurchBranches({
             Branch Management
           </h2>
           <p className="mt-1 text-sm text-slate-500 dark:text-slate-400">
-            Create and manage your Church branches.
+            One active sub-branch is included. Additional active branches require a paid add-on.
+          </p>
+          <p className="mt-1 text-xs text-slate-500 dark:text-slate-400">
+            {activeBranchCount} active · allowance {branchLimit}
           </p>
         </div>
 
         <button
           type="button"
           onClick={resetForm}
+          disabled={activeBranchCount >= branchLimit && !editingBranch}
           className="rounded-lg bg-blue-700 px-4 py-2.5 text-sm font-semibold text-white hover:bg-blue-800"
         >
           + Add Branch

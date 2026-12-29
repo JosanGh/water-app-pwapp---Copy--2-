@@ -11,6 +11,7 @@ import type {
   SupermarketSale,
   SupermarketShift,
 } from "../types";
+import { RecordListControls } from "../../common/RecordListControls";
 
 interface ShiftReportsTabProps {
   products: SupermarketProduct[];
@@ -42,7 +43,18 @@ export const ShiftReportsTab = memo(function ShiftReportsTab({
   const [countedCash, setCountedCash] = useState("");
   const [countedMomo, setCountedMomo] = useState("");
   const [closeNotes, setCloseNotes] = useState("");
+  const [shiftPage, setShiftPage] = useState(1);
+  const [shiftsNewestFirst, setShiftsNewestFirst] = useState(true);
+  const shiftPageSize = 12;
   const today = todayISO();
+
+  const orderedShifts = useMemo(() => [...shifts].sort((a, b) => {
+    const timestamp = (shift: SupermarketShift) => Date.parse(shift.closedAt || shift.openedAt || shift.date || "") || 0;
+    const difference = timestamp(b) - timestamp(a);
+    return (shiftsNewestFirst ? difference : -difference) || String(a.id).localeCompare(String(b.id));
+  }), [shifts, shiftsNewestFirst]);
+  const shiftPageCount = Math.max(1, Math.ceil(orderedShifts.length / shiftPageSize));
+  const visibleShifts = orderedShifts.slice((Math.min(shiftPage, shiftPageCount) - 1) * shiftPageSize, Math.min(shiftPage, shiftPageCount) * shiftPageSize);
 
   const invAnalysis = useMemo(
     () => analyzeInventory(products, today, 14),
@@ -199,6 +211,14 @@ export const ShiftReportsTab = memo(function ShiftReportsTab({
         <p className="font-bold text-sm text-[#0B3B45] dark:text-gray-100">
           Closed Shift Z-Report History ({shifts.length})
         </p>
+        <RecordListControls
+          total={orderedShifts.length}
+          page={Math.min(shiftPage, shiftPageCount)}
+          pageSize={shiftPageSize}
+          onPageChange={setShiftPage}
+          newestFirst={shiftsNewestFirst}
+          onNewestFirstChange={setShiftsNewestFirst}
+        />
         <table className="w-full text-xs">
           <thead>
             <tr className="bg-[#F7F8F5] dark:bg-[#0B1417] text-left">
@@ -218,7 +238,7 @@ export const ShiftReportsTab = memo(function ShiftReportsTab({
                 </td>
               </tr>
             ) : (
-              shifts.map((sh) => (
+              visibleShifts.map((sh) => (
                 <tr key={sh.id} className="border-t dark:border-[#24363D]">
                   <td className="p-2">
                     <span className="font-semibold">{sh.cashierName}</span>

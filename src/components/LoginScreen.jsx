@@ -2,6 +2,7 @@ import React, { useEffect, useState } from "react";
 import { Droplets, LogOut, Mail } from "lucide-react";
 import { RedeemTokenModal } from "../components/subscriptions/RedeemTokenModal";
 import { WorkspaceSubscriptionLink } from "../components/subscriptions/WorkspaceSubscriptionProvider";
+import { WorkspaceDataExportButton } from "../components/subscriptions/WorkspaceDataExportButton";
 import { getSupabaseStatus, signOut, supabase } from "../lib/supabaseClient";
 import { isValidOfflinePin } from "../lib/storage";
 import { POLICY_VERSION, TermsAndPolicy } from "./water-factory/TermsAndPolicy";
@@ -49,6 +50,7 @@ export function LoginScreen({
   organizationRole = null,
   requiresSchoolCategoryRegistration = false,
   subscriptionStatus = null,
+  terminationStatus = null,
   graceUntil = null,
   onLogin,
   onSignUp,
@@ -385,7 +387,9 @@ export function LoginScreen({
               </div>
 
               <h2 className="text-base font-bold text-[#0B3B45] dark:text-cyan-200">
-                {requiresSchoolCategoryRegistration
+                {terminationStatus?.isTerminated
+                  ? "Workspace terminated"
+                  : requiresSchoolCategoryRegistration
                   ? "Choose Your School Category"
                   : organizationId
                   ? "Workspace Subscription Required"
@@ -393,21 +397,30 @@ export function LoginScreen({
               </h2>
 
               <p className="text-xs text-gray-600 dark:text-gray-300">
-                {requiresSchoolCategoryRegistration
+                {terminationStatus?.isTerminated
+                  ? "Workspace access has been disabled for all members."
+                  : requiresSchoolCategoryRegistration
                   ? `${companyName} must register exactly one preferred school category before activation. Other categories require a separate workspace and subscription.`
                   : organizationId
                   ? organizationRole === "owner"
                     ? `${companyName} does not currently have an active subscription (${subscriptionStatus || "not subscribed"}). Subscribe or renew to restore workspace access.`
                     : "Workspace is locked. Contact the owner or your employer to restore access."
                   : "A subscription is required before a new workspace can access operations."}
-                {!requiresSchoolCategoryRegistration && schoolCategoryLabel
+                {terminationStatus?.isTerminated && terminationStatus.reason &&
+                ["owner", "admin", "manager"].includes(String(organizationRole || "").toLowerCase())
+                  ? ` Reason: ${terminationStatus.reason}`
+                  : ""}
+                {terminationStatus?.isTerminated && terminationStatus.exportAllowed && terminationStatus.exportAccessUntil
+                  ? ` Authorized data export is available until ${new Date(terminationStatus.exportAccessUntil).toLocaleString()}.`
+                  : ""}
+                {!terminationStatus?.isTerminated && !requiresSchoolCategoryRegistration && schoolCategoryLabel
                   ? ` This subscription is for ${schoolCategoryLabel} only.`
                   : ""}
                 {!requiresSchoolCategoryRegistration &&
-                subscriptionStatus === "grace_period" &&
+                !terminationStatus?.isTerminated && subscriptionStatus === "grace_period" &&
                 graceUntil
                   ? ` Grace access ${graceInFuture ? "ends" : "ended"} ${new Date(graceUntil).toLocaleDateString()}.`
-                  : !requiresSchoolCategoryRegistration
+                  : !terminationStatus?.isTerminated && !requiresSchoolCategoryRegistration
                     ? " Contact support to acquire an activation token."
                     : ""}
               </p>
@@ -424,6 +437,14 @@ export function LoginScreen({
               )}
 
               <div className="flex flex-col gap-2 pt-2">
+                {terminationStatus?.isTerminated && (
+                  <WorkspaceDataExportButton
+                    organization={{ id: organizationId, productId: workspaceProductId }}
+                    role={organizationRole}
+                    terminationStatus={terminationStatus}
+                    showToast={showToast}
+                  />
+                )}
                 {requiresSchoolCategoryRegistration &&
                   organizationId &&
                   organizationRole === "owner" && (

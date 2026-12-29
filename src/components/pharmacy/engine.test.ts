@@ -3,6 +3,7 @@ import {
   allocateFefoBatches,
   calculatePharmacyCartTotals,
   deductPharmacyBatches,
+  findPharmacyDrugByCode,
   getDrugSellableStock,
   getDrugTotalStock,
   getExpiryAlerts,
@@ -90,6 +91,25 @@ function makeDrug(overrides: Partial<PharmacyDrug> = {}): PharmacyDrug {
     ...overrides,
   };
 }
+
+describe("pharmacy barcode lookup", () => {
+  it("resolves base and pack barcodes to the correct stock unit", () => {
+    const drug = makeDrug({ packBarcode: " 0987654321 " });
+    assertEqual(findPharmacyDrugByCode([drug], " 5901234567890 "), {
+      drug,
+      unitMode: "base",
+    });
+    assertEqual(findPharmacyDrugByCode([drug], "0987654321"), {
+      drug,
+      unitMode: "pack",
+    });
+    assertEqual(findPharmacyDrugByCode([drug], " para-500 "), {
+      drug,
+      unitMode: "base",
+    });
+    assertEqual(findPharmacyDrugByCode([drug], "unknown-code"), null);
+  });
+});
 
 describe("pharmacy engine rounding and stock helpers", () => {
   it("rounds currency to 2 decimals and quantities to 3 decimals", () => {

@@ -31,7 +31,7 @@ async function postPaymentAction(action, payload, accessToken) {
     const message =
       result?.error ||
         (status
-          ? `Subscription payment request failed (${status}).`
+          ? `Payment request failed (${status}).`
           : "Could not reach the subscription payment function. Confirm it is deployed to this Supabase project and that the app uses the matching project URL.");
     throw new Error(`${message}${referenceNote}`);
   }
@@ -41,6 +41,7 @@ async function postPaymentAction(action, payload, accessToken) {
 export function PaystackSubscriptionCheckout({
   organizationId,
   productId,
+  currentSubscription = null,
   onSubscriptionSuccess,
   showToast,
 }) {
@@ -50,18 +51,51 @@ export function PaystackSubscriptionCheckout({
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
   const [verificationRetry, setVerificationRetry] = useState(0);
+  const [branchCount, setBranchCount] = useState(1);
+  const [branchPlanType, setBranchPlanType] = useState("monthly");
+  const [branchDiscountPercent, setBranchDiscountPercent] = useState(0);
   const verifiedReferenceRef = useRef("");
+
+  const currentPlan = String(currentSubscription?.subscriptionPlan || "")
+    .toLowerCase()
+    .replaceAll("_", "-");
+  const currentStatus = String(currentSubscription?.subscriptionStatus || "")
+    .toLowerCase()
+    .replaceAll("_", "-");
+  const isLifetimeActive =
+    ["one-time", "lifetime"].includes(currentPlan) &&
+    ["active", "one-time"].includes(currentStatus);
+  const currentPeriodEnd = currentSubscription?.currentPeriodEnd
+    ? new Date(currentSubscription.currentPeriodEnd)
+    : null;
+  const hasPaidTimeRemaining =
+    !isLifetimeActive &&
+    currentStatus === "active" &&
+    currentPeriodEnd &&
+    Number.isFinite(currentPeriodEnd.getTime()) &&
+    currentPeriodEnd.getTime() > Date.now();
 
   const availablePlans = useMemo(
     () =>
-      PLAN_OPTIONS.filter(
-        (option) => Number(pricing?.[option.priceKey]) > 0,
-      ),
-    [pricing],
+      isLifetimeActive
+        ? []
+        : PLAN_OPTIONS.filter((option) => Number(pricing?.[option.priceKey]) > 0),
+    [isLifetimeActive, pricing],
   );
   const selectedOption = availablePlans.find(
     (option) => option.id === selectedPlan,
   );
+  const branchPlanOptions = PLAN_OPTIONS.filter(
+    (option) => Number(pricing?.[option.priceKey]) > 0,
+  );
+  const branchSelectedOption = branchPlanOptions.find(
+    (option) => option.id === branchPlanType,
+  );
+  const branchRegularTotal = branchSelectedOption
+    ? Number(pricing?.[branchSelectedOption.priceKey]) * branchCount
+    : 0;
+  const branchDiscountAmount = branchRegularTotal * branchDiscountPercent / 100;
+  const branchDiscountedTotal = branchRegularTotal - branchDiscountAmount;
   const workspaceName = getProduct(productId)?.name || "workspace";
 
   useEffect(() => {
@@ -89,9 +123,18 @@ export function PaystackSubscriptionCheckout({
           (option) => Number(row?.[option.priceKey]) > 0,
         );
         setSelectedPlan((current) =>
-          nextAvailable.some((option) => option.id === current)
-            ? current
-            : nextAvailable[0]?.id || "monthly",
+          nextAvailable.some((option) => option.id === currentPlan)
+            ? currentPlan
+            : nextAvailable.some((option) => option.id === current)
+              ? current
+              : nextAvailable[0]?.id || "monthly",
+        );
+        setBranchPlanType((current) =>
+          nextAvailable.some((option) => option.id === currentPlan)
+            ? currentPlan
+            : nextAvailable.some((option) => option.id === current)
+              ? current
+              : nextAvailable[0]?.id || "monthly",
         );
       })
       .catch((pricingError) => {
@@ -111,7 +154,29 @@ export function PaystackSubscriptionCheckout({
     return () => {
       active = false;
     };
-  }, [productId]);
+  }, [currentPlan, productId]);
+
+  useEffect(() => {
+    let active = true;
+    if (!supabase || !organizationId || !productId) {
+      setBranchDiscountPercent(0);
+      return undefined;
+    }
+    supabase.rpc("get_workspace_branch_addon_discount", {
+      p_organization_id: organizationId,
+      p_product_id: productId,
+    }).then(({ data, error: discountError }) => {
+      if (discountError) throw discountError;
+      if (active) {
+        const discount = Number(data);
+        setBranchDiscountPercent(Number.isFinite(discount) ? Math.max(0, Math.min(99, discount)) : 0);
+      }
+    }).catch((discountError) => {
+      console.error("Could not load branch add-on discount:", discountError);
+      if (active) setBranchDiscountPercent(0);
+    });
+    return () => { active = false; };
+  }, [organizationId, productId]);
 
   useEffect(() => {
     const params = new URLSearchParams(window.location.search);
@@ -149,13 +214,26 @@ export function PaystackSubscriptionCheckout({
           throw new Error("Sign in again to verify your subscription payment.");
         }
 
+        const isBranchAddon = params.get("payment_kind") === "branch_addon";
         const result = await postPaymentAction(
-          "verify",
+          isBranchAddon ? "verify-branch-addon" : "verify",
           { reference },
           session.access_token,
         );
         if (result?.status !== "success" || !result.productId) {
-          throw new Error("The subscription payment has not been confirmed.");
+          throw new Error("The payment has not been confirmed.");
+        }
+
+        if (isBranchAddon) {
+          showToast?.(`${result.additionalBranchCount} paid branch slot${result.additionalBranchCount === 1 ? "" : "s"} added.`);
+          const cleanUrl = new URL(window.location.href);
+          cleanUrl.searchParams.delete("subscription_payment");
+          cleanUrl.searchParams.delete("payment_kind");
+          cleanUrl.searchParams.delete("reference");
+          cleanUrl.searchParams.delete("trxref");
+          window.history.replaceState({}, "", cleanUrl);
+          window.location.reload();
+          return;
         }
 
         const callbackResult = await onSubscriptionSuccess?.(
@@ -169,6 +247,7 @@ export function PaystackSubscriptionCheckout({
         showToast?.("Payment verified. Opening your active workspace.");
         const cleanUrl = new URL(window.location.href);
         cleanUrl.searchParams.delete("subscription_payment");
+        cleanUrl.searchParams.delete("payment_kind");
         cleanUrl.searchParams.delete("reference");
         cleanUrl.searchParams.delete("trxref");
         window.history.replaceState({}, "", cleanUrl);
@@ -190,6 +269,10 @@ export function PaystackSubscriptionCheckout({
 
   const beginCheckout = async () => {
     if (!organizationId || !selectedOption || busy) return;
+    if (isLifetimeActive) {
+      setError("This workspace already has lifetime access. No additional payment is needed.");
+      return;
+    }
     setBusy(true);
     setError("");
     try {
@@ -224,6 +307,30 @@ export function PaystackSubscriptionCheckout({
     }
   };
 
+  const beginBranchAddonCheckout = async () => {
+    if (!organizationId || !branchSelectedOption || busy) return;
+    setBusy(true);
+    setError("");
+    try {
+      if (!supabase) throw new Error("Cloud authentication is unavailable.");
+      const { data: { session }, error: sessionError } = await supabase.auth.getSession();
+      if (sessionError) throw sessionError;
+      if (!session?.access_token) throw new Error("Sign in again before starting checkout.");
+      const result = await postPaymentAction(
+        "initialize-branch-addon",
+        { organizationId, productId, additionalBranchCount: branchCount, planType: branchSelectedOption.id },
+        session.access_token,
+      );
+      if (typeof result?.authorizationUrl !== "string") {
+        throw new Error("Paystack did not provide a checkout link.");
+      }
+      window.location.assign(result.authorizationUrl);
+    } catch (checkoutError) {
+      setError(checkoutError instanceof Error ? checkoutError.message : "Could not start branch add-on checkout.");
+      setBusy(false);
+    }
+  };
+
   const formatPrice = (value) => {
     const amount = Number(value);
     if (!Number.isFinite(amount) || !pricing?.currency) return "Unavailable";
@@ -233,11 +340,41 @@ export function PaystackSubscriptionCheckout({
     })}`;
   };
 
+  const branchAddonCheckout = branchPlanOptions.length > 0 ? (
+    <div className="rounded-lg border border-[#1C8C9E]/25 bg-white/70 p-3 dark:border-[#263A42] dark:bg-[#132025]">
+      <div className="flex flex-wrap items-end justify-between gap-3">
+        <label className="text-xs font-semibold text-[#405652] dark:text-[#C2D2CF]">
+          Extra branch slots
+          <input type="number" min="1" max="100" step="1" value={branchCount}
+            onChange={(event) => setBranchCount(Math.max(1, Math.min(100, Number(event.target.value) || 1)))}
+            className="mt-1 block w-24 rounded-lg border border-[#DDE3DA] bg-white px-2 py-2 dark:border-[#263A42] dark:bg-[#18262C]" />
+        </label>
+        <div className="text-right text-xs text-[#405652] dark:text-[#C2D2CF]">
+          <label className="flex items-center justify-end gap-2">Price plan
+            <select value={branchPlanType} onChange={(event) => setBranchPlanType(event.target.value)} className="rounded border border-[#DDE3DA] bg-white px-2 py-1 dark:border-[#263A42] dark:bg-[#18262C]">
+              {branchPlanOptions.map((option) => <option key={option.id} value={option.id}>{option.label}</option>)}
+            </select>
+          </label>
+          {branchDiscountPercent > 0 && <span className="mt-1 block text-[10px] text-emerald-700 dark:text-emerald-300">{branchDiscountPercent}% sub-branch discount</span>}
+          {branchDiscountPercent > 0 && <span className="mt-1 block text-[10px] line-through opacity-70">Regular: {formatPrice(branchRegularTotal)}</span>}
+          {branchDiscountPercent > 0 && <span className="mt-1 block text-[10px] text-emerald-700 dark:text-emerald-300">You save: {formatPrice(branchDiscountAmount)}</span>}
+          <strong className="mt-1 block">Total: {branchSelectedOption ? formatPrice(branchDiscountedTotal) : "Unavailable"}</strong>
+        </div>
+        <button type="button" onClick={beginBranchAddonCheckout}
+          disabled={busy || !branchSelectedOption || !Number.isInteger(branchCount) || branchCount < 1 || branchCount > 100}
+          className="btn-primary flex w-full items-center justify-center gap-2 py-2.5 text-xs disabled:opacity-50">
+          <CreditCard size={14} />
+          Buy {branchCount} branch slot{branchCount === 1 ? "" : "s"}
+        </button>
+      </div>
+    </div>
+  ) : null;
+
   return (
     <section className="space-y-3 rounded-xl border border-[#1C8C9E]/25 bg-[#EAF3F1]/70 p-4 text-left dark:border-[#1C8C9E]/40 dark:bg-[#0B1417]/60">
       <div>
-        <h3 className="text-sm font-bold text-[#0B3B45] dark:text-cyan-200">
-          Subscribe to {workspaceName}
+          <h3 className="text-sm font-bold text-[#0B3B45] dark:text-cyan-200">
+          {`Plans and branch add-ons for ${workspaceName}`}
         </h3>
         <p className="mt-1 text-[11px] leading-relaxed text-[#5B6B68] dark:text-[#9BB0AE]">
           Choose a priced plan and pay securely with MoMo / BANK. Monthly and
@@ -249,11 +386,20 @@ export function PaystackSubscriptionCheckout({
         <p className="text-xs text-[#5B6B68] dark:text-[#9BB0AE]">
           Loading workspace prices…
         </p>
+      ) : isLifetimeActive ? (
+        <>
+          <p className="rounded-lg border border-emerald-300 bg-emerald-50 p-3 text-xs text-emerald-900 dark:border-emerald-800 dark:bg-emerald-950/30 dark:text-emerald-200">
+            This workspace already has lifetime access. No subscription payment is needed.
+          </p>
+          {branchAddonCheckout}
+        </>
       ) : availablePlans.length === 0 ? (
-        <p className="rounded-lg border border-amber-300 bg-amber-50 p-3 text-xs text-amber-900 dark:border-amber-800 dark:bg-amber-950/30 dark:text-amber-200">
-          Online checkout is not available for this workspace yet. Contact the
-          platform administrator or use a manual activation token.
-        </p>
+        <>
+          <p className="rounded-lg border border-amber-300 bg-amber-50 p-3 text-xs text-amber-900 dark:border-amber-800 dark:bg-amber-950/30 dark:text-amber-200">
+            Online subscription checkout is not available for this workspace yet.
+          </p>
+          {branchAddonCheckout}
+        </>
       ) : (
         <>
           <div className="grid gap-2 sm:grid-cols-3">
@@ -278,6 +424,24 @@ export function PaystackSubscriptionCheckout({
               </button>
             ))}
           </div>
+          {selectedOption && (
+            <p className="rounded-lg border border-[#DDE3DA] bg-white/70 p-3 text-xs leading-relaxed text-[#405652] dark:border-[#263A42] dark:bg-[#132025] dark:text-[#C2D2CF]">
+              {hasPaidTimeRemaining && currentPeriodEnd ? (
+                <>
+                  Payment is charged now. Your {selectedOption.label.toLowerCase()} term starts after your current plan ends on{" "}
+                  <strong>{currentPeriodEnd.toLocaleDateString()}</strong>.
+                </>
+              ) : selectedOption.id === "one-time" ? (
+                <>
+                  Payment is charged now and lifetime access starts immediately. Any remaining time on your current paid plan is not credited.
+                </>
+              ) : (
+                <>
+                  Payment is charged now and your {selectedOption.label.toLowerCase()} term starts immediately.
+                </>
+              )}
+            </p>
+          )}
           <button
             type="button"
             onClick={beginCheckout}
@@ -293,6 +457,7 @@ export function PaystackSubscriptionCheckout({
               </>
             )}
           </button>
+          {branchAddonCheckout}
         </>
       )}
 

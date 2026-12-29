@@ -1,9 +1,12 @@
 import {
   memo,
   useMemo,
+  useEffect,
+  useRef,
   useState,
   type ChangeEvent,
   type FormEvent,
+  type KeyboardEvent,
 } from "react";
 import {
   Package,
@@ -17,6 +20,7 @@ import {
 import { fmt, fmtGHS, todayISO, uid } from "../../../lib/helpers";
 import { parseProductsCsv, roundMoney, roundQty } from "../engine";
 import type { SupermarketProduct, TaxCategory } from "../types";
+import { RecordListControls } from "../../common/RecordListControls";
 
 interface InventoryTabProps {
   products: SupermarketProduct[];
@@ -86,8 +90,13 @@ export const InventoryTab = memo(function InventoryTab({
   const [restockTotalCost, setRestockTotalCost] = useState("");
   const [restockSupplier, setRestockSupplier] = useState("");
   const [restockExpiry, setRestockExpiry] = useState("");
+  const [restockCode, setRestockCode] = useState("");
+  const restockQtyInput = useRef<HTMLInputElement>(null);
 
   const [search, setSearch] = useState("");
+  const [catalogPage, setCatalogPage] = useState(1);
+  const [catalogNewestFirst, setCatalogNewestFirst] = useState(true);
+  const catalogPageSize = 12;
   const [stockFilter, setStockFilter] = useState<"all" | "low" | "expiring">("all");
   const [csvErrors, setCsvErrors] = useState<string[]>([]);
 
@@ -95,6 +104,41 @@ export const InventoryTab = memo(function InventoryTab({
     () => products.find((p) => p.id === restockProductId) || null,
     [products, restockProductId],
   );
+  const selectedRestockProductKey = selectedRestockProduct?.id || "";
+  useEffect(() => {
+    if (selectedRestockProductKey) restockQtyInput.current?.focus();
+  }, [selectedRestockProductKey]);
+
+  const handleRestockCodeScan = (event: KeyboardEvent<HTMLInputElement>) => {
+    if (event.key !== "Enter") return;
+    event.preventDefault();
+    const code = restockCode.trim().toLowerCase();
+    if (!code) return;
+    const product = products.find(
+      (item) =>
+        item.barcode?.trim().toLowerCase() === code ||
+        item.packBarcode?.trim().toLowerCase() === code ||
+        item.sku.trim().toLowerCase() === code,
+    );
+    if (!product) {
+      setEditingId("");
+      setForm({
+        ...EMPTY_FORM,
+        category: categories[0] || "General Groceries",
+        barcode: restockCode.trim(),
+      });
+      showToast?.(
+        "New product form opened with the scanned code. Complete the product details, save, then enter the received stock.",
+        "ok",
+      );
+      return;
+    }
+    setRestockProductId(product.id);
+    setRestockMode(
+      product.packBarcode?.trim().toLowerCase() === code ? "pack" : "base",
+    );
+    setRestockCode("");
+  };
 
   const resetForm = () => {
     setForm({ ...EMPTY_FORM, category: categories[0] || "General Groceries" });
@@ -139,6 +183,9 @@ export const InventoryTab = memo(function InventoryTab({
 
     const cleanName = form.name.trim();
     const sellingPrice = roundMoney(Number(form.sellingPrice));
+    const cleanCodes = [form.sku, form.barcode, form.packBarcode]
+      .map((value) => value.trim().toLocaleLowerCase())
+      .filter(Boolean);
     if (!cleanName || sellingPrice <= 0) {
       showToast?.("Product name and positive selling price are required.", "warn");
       return;
@@ -148,7 +195,9 @@ export const InventoryTab = memo(function InventoryTab({
       (p) =>
         p.id !== editingId &&
         (p.name.trim().toLowerCase() === cleanName.toLowerCase() ||
-          (form.barcode.trim() && p.barcode === form.barcode.trim())),
+          [p.sku, p.barcode, p.packBarcode]
+            .map((value) => String(value || "").trim().toLocaleLowerCase())
+            .some((value) => value && cleanCodes.includes(value))),
     );
     if (duplicate) {
       showToast?.("Another product already uses this name or barcode.", "warn");
@@ -157,6 +206,9 @@ export const InventoryTab = memo(function InventoryTab({
 
     const product: SupermarketProduct = {
       id: editingId || uid(),
+      createdAt: editingId
+        ? products.find((item) => item.id === editingId)?.createdAt || new Date().toISOString()
+        : new Date().toISOString(),
       name: cleanName,
       sku: form.sku.trim() || `SKU-${Date.now().toString().slice(-5)}`,
       barcode: form.barcode.trim() || undefined,
@@ -185,6 +237,11 @@ export const InventoryTab = memo(function InventoryTab({
     };
 
     onSaveProduct(product, Boolean(editingId));
+    if (!editingId && restockCode.trim()) {
+      setRestockProductId(product.id);
+      setRestockMode("base");
+      setRestockCode("");
+    }
     resetForm();
   };
 
@@ -290,7 +347,7 @@ export const InventoryTab = memo(function InventoryTab({
   const todayMs = Date.parse(`${todayISO()}T12:00:00`);
   const filteredProducts = useMemo(() => {
     const q = search.trim().toLowerCase();
-    return products.filter((p) => {
+    const matches = products.filter((p) => {
       if (stockFilter === "low" && p.stockQty > p.reorderLevel) return false;
       if (stockFilter === "expiring") {
         if (!p.expiryDate) return false;
@@ -307,7 +364,21 @@ export const InventoryTab = memo(function InventoryTab({
         p.category.toLowerCase().includes(q)
       );
     });
-  }, [products, search, stockFilter, todayMs]);
+    const sourceOrder = new Map(products.map((product, index) => [product.id, index]));
+    return [...matches].sort((a, b) => {
+      const time = (product: SupermarketProduct) => {
+        const metadata = (product as SupermarketProduct & { catalogRecordMetadata?: { recordUpdatedAt?: string } }).catalogRecordMetadata;
+        return Date.parse(product.createdAt || metadata?.recordUpdatedAt || "") || 0;
+      };
+      const timeA = time(a);
+      const timeB = time(b);
+      const difference = timeA && timeB ? timeB - timeA : (sourceOrder.get(a.id) || 0) - (sourceOrder.get(b.id) || 0);
+      return (catalogNewestFirst ? difference : -difference) || a.name.localeCompare(b.name);
+    });
+  }, [products, search, stockFilter, todayMs, catalogNewestFirst]);
+  const catalogPageCount = Math.max(1, Math.ceil(filteredProducts.length / catalogPageSize));
+  const visibleProducts = filteredProducts.slice((Math.min(catalogPage, catalogPageCount) - 1) * catalogPageSize, Math.min(catalogPage, catalogPageCount) * catalogPageSize);
+  useEffect(() => setCatalogPage(1), [search, stockFilter, catalogNewestFirst]);
 
   return (
     <div className="space-y-4">
@@ -480,6 +551,14 @@ export const InventoryTab = memo(function InventoryTab({
             <p className="font-bold text-[#0B3B45] dark:text-gray-100 border-b dark:border-[#24363D] pb-2">
               Receive Supplier Stock (Restock)
             </p>
+            <input
+              value={restockCode}
+              onChange={(event) => setRestockCode(event.target.value)}
+              onKeyDown={handleRestockCodeScan}
+              placeholder="Scan product or carton barcode / SKU"
+              className="inp"
+              aria-label="Scan product or carton code to select restock item"
+            />
             <select
               value={restockProductId}
               onChange={(e) => {
@@ -521,6 +600,7 @@ export const InventoryTab = memo(function InventoryTab({
                   )}
               </select>
               <input
+                ref={restockQtyInput}
                 type="number"
                 min="0.01"
                 step="0.01"
@@ -649,6 +729,15 @@ export const InventoryTab = memo(function InventoryTab({
           </div>
         </div>
 
+        <RecordListControls
+          total={filteredProducts.length}
+          page={Math.min(catalogPage, catalogPageCount)}
+          pageSize={catalogPageSize}
+          onPageChange={setCatalogPage}
+          newestFirst={catalogNewestFirst}
+          onNewestFirstChange={setCatalogNewestFirst}
+        />
+
         <table className="w-full text-xs">
           <thead>
             <tr className="bg-[#F7F8F5] dark:bg-[#0B1417] text-left">
@@ -669,7 +758,7 @@ export const InventoryTab = memo(function InventoryTab({
                 </td>
               </tr>
             ) : (
-              filteredProducts.map((p) => (
+              visibleProducts.map((p) => (
                 <tr key={p.id} className="border-t dark:border-[#24363D]">
                   <td className="p-2">
                     <p className="font-semibold">{p.name}</p>

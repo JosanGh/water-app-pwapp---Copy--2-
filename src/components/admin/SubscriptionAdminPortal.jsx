@@ -9,6 +9,11 @@ export function SubscriptionAdminPortal({ supabase, showToast }) {
   const [issuedValidUntil, setIssuedValidUntil] = useState(null);
   const [busyOrgId, setBusyOrgId] = useState(null);
   const [confirmTerminateId, setConfirmTerminateId] = useState(null);
+  const [terminationDraft, setTerminationDraft] = useState({
+    mode: "standard",
+    reason: "",
+    allowExport: false,
+  });
   const [pricingRows, setPricingRows] = useState([]);
   const [pricingLoading, setPricingLoading] = useState(true);
   const [pricingBusy, setPricingBusy] = useState(false);
@@ -20,6 +25,15 @@ export function SubscriptionAdminPortal({ supabase, showToast }) {
     yearly: "",
     oneTime: "",
   });
+  const [branchEntitlements, setBranchEntitlements] = useState([]);
+  const [branchEntitlementsLoading, setBranchEntitlementsLoading] = useState(true);
+  const [branchGrantTarget, setBranchGrantTarget] = useState("");
+  const [branchGrantCount, setBranchGrantCount] = useState("1");
+  const [branchPaymentReference, setBranchPaymentReference] = useState("");
+  const [branchGrantBusy, setBranchGrantBusy] = useState(false);
+  const [branchDiscountDraft, setBranchDiscountDraft] = useState("0");
+  const [branchDiscountBusy, setBranchDiscountBusy] = useState(false);
+  const [branchDiscountLoading, setBranchDiscountLoading] = useState(false);
 
   const notify = useCallback(
     (msg, tone) => {
@@ -60,6 +74,21 @@ export function SubscriptionAdminPortal({ supabase, showToast }) {
     }
   }, [notify, supabase]);
 
+  const fetchBranchEntitlements = useCallback(async () => {
+    setBranchEntitlementsLoading(true);
+    try {
+      const { data, error } = await supabase.rpc(
+        "admin_list_workspace_branch_entitlements",
+      );
+      if (error) throw error;
+      setBranchEntitlements(data || []);
+    } catch (error) {
+      notify(error.message || "Failed to load branch add-on entitlements.", "warn");
+    } finally {
+      setBranchEntitlementsLoading(false);
+    }
+  }, [notify, supabase]);
+
   useEffect(() => {
     fetchTenants();
   }, [fetchTenants]);
@@ -67,6 +96,10 @@ export function SubscriptionAdminPortal({ supabase, showToast }) {
   useEffect(() => {
     fetchPricing();
   }, [fetchPricing]);
+
+  useEffect(() => {
+    fetchBranchEntitlements();
+  }, [fetchBranchEntitlements]);
 
   useEffect(() => {
     const row = pricingRows.find(
@@ -78,6 +111,23 @@ export function SubscriptionAdminPortal({ supabase, showToast }) {
       oneTime: row ? String(row.one_time_price ?? 0) : "0",
     });
   }, [pricingRows, selectedProductId]);
+
+  useEffect(() => {
+    let active = true;
+    if (!selectedProductId) return undefined;
+    setBranchDiscountLoading(true);
+    supabase.rpc("admin_get_workspace_branch_addon_discount", {
+      p_product_id: selectedProductId,
+    }).then(({ data, error }) => {
+      if (error) throw error;
+      if (active) setBranchDiscountDraft(String(data ?? 0));
+    }).catch((error) => {
+      if (active) notify(error.message || "Could not load branch discount.", "warn");
+    }).finally(() => {
+      if (active) setBranchDiscountLoading(false);
+    });
+    return () => { active = false; };
+  }, [notify, selectedProductId, supabase]);
 
   const savePricing = async (event) => {
     event.preventDefault();
@@ -113,6 +163,65 @@ export function SubscriptionAdminPortal({ supabase, showToast }) {
       notify(error.message || "Could not save workspace pricing.", "warn");
     } finally {
       setPricingBusy(false);
+    }
+  };
+
+  const grantBranchAddons = async (event) => {
+    event.preventDefault();
+    if (branchGrantBusy) return;
+    const [organizationId, productId] = branchGrantTarget.split("::");
+    const count = Number(branchGrantCount);
+    const paymentReference = branchPaymentReference.trim();
+    if (!organizationId || !productId || !Number.isInteger(count) || count < 1 || count > 100) {
+      notify("Choose a workspace and enter 1 to 100 additional branches.", "warn");
+      return;
+    }
+    if (paymentReference.length < 4) {
+      notify("Enter the verified payment or receipt reference.", "warn");
+      return;
+    }
+
+    setBranchGrantBusy(true);
+    try {
+      const { data, error } = await supabase.rpc(
+        "admin_grant_workspace_branch_addons",
+        {
+          p_organization_id: organizationId,
+          p_product_id: productId,
+          p_additional_branch_count: count,
+          p_payment_reference: paymentReference,
+        },
+      );
+      if (error) throw error;
+      notify(`Paid branch add-on applied. This workspace now allows ${data} active sub-branches.`);
+      setBranchPaymentReference("");
+      await fetchBranchEntitlements();
+    } catch (error) {
+      notify(error.message || "Could not apply the branch add-on.", "warn");
+    } finally {
+      setBranchGrantBusy(false);
+    }
+  };
+
+  const saveBranchDiscount = async (event) => {
+    event.preventDefault();
+    const discount = Number(branchDiscountDraft);
+    if (!Number.isFinite(discount) || discount < 0 || discount > 99) {
+      notify("Branch add-on discount must be between 0% and 99%.", "warn");
+      return;
+    }
+    setBranchDiscountBusy(true);
+    try {
+      const { error } = await supabase.rpc("admin_save_workspace_branch_addon_discount", {
+        p_product_id: selectedProductId,
+        p_discount_percent: discount,
+      });
+      if (error) throw error;
+      notify(`Branch add-on discount saved at ${discount}%.`);
+    } catch (error) {
+      notify(error.message || "Could not save branch add-on discount.", "warn");
+    } finally {
+      setBranchDiscountBusy(false);
     }
   };
 
@@ -162,16 +271,30 @@ export function SubscriptionAdminPortal({ supabase, showToast }) {
 
   const terminateSubscription = async (orgId) => {
     if (busyOrgId) return;
+    if (terminationDraft.reason.trim().length < 10) {
+      notify("Enter a termination reason of at least 10 characters.", "warn");
+      return;
+    }
     setBusyOrgId(orgId);
     try {
       const { error } = await supabase.rpc("admin_terminate_subscription", {
         p_organization_id: orgId,
+        p_reason: terminationDraft.reason.trim(),
+        p_termination_mode: terminationDraft.mode,
+        p_allow_export: terminationDraft.mode === "standard" || terminationDraft.allowExport,
       });
       if (error) throw error;
-      notify("Subscription terminated successfully.");
+      notify(
+        terminationDraft.mode === "standard"
+          ? "Workspace access terminated. Owner and admins can export data for 30 days."
+          : terminationDraft.allowExport
+            ? "Workspace locked immediately. Export was explicitly permitted for 30 days."
+            : "Workspace locked immediately with no data export access.",
+      );
       setIssuedToken("");
       setIssuedValidUntil(null);
       setConfirmTerminateId(null);
+      setTerminationDraft({ mode: "standard", reason: "", allowExport: false });
       await fetchTenants();
     } catch (error) {
       notify(error.message || "Failed to terminate subscription.", "warn");
@@ -277,6 +400,74 @@ export function SubscriptionAdminPortal({ supabase, showToast }) {
         </div>
       </form>
 
+      <form
+        onSubmit={saveBranchDiscount}
+        className="flex flex-wrap items-end gap-3 rounded-2xl border border-[#EDEFEA] bg-white p-5 shadow-sm dark:border-[#263A42] dark:bg-[#18262C]"
+      >
+        <div className="min-w-52 flex-1">
+          <h3 className="text-sm font-bold text-[#0B3B45] dark:text-cyan-200">Sub-branch add-on discount</h3>
+          <p className="mt-1 text-xs text-gray-500 dark:text-gray-400">
+            Applies to each additional branch slot for {getProduct(selectedProductId)?.name || selectedProductId}. Set 0% to remove the discount.
+          </p>
+        </div>
+        <label className="text-[11px] font-semibold text-[#5B6B68] dark:text-gray-300">
+          Discount (%)
+          <input
+            type="number"
+            min="0"
+            max="99"
+            step="0.01"
+            value={branchDiscountDraft}
+            onChange={(event) => setBranchDiscountDraft(event.target.value)}
+            className="inp mt-1 w-full sm:w-32"
+            disabled={branchDiscountLoading || branchDiscountBusy}
+            required
+          />
+        </label>
+        <button
+          type="submit"
+          disabled={branchDiscountLoading || branchDiscountBusy || !selectedProductId}
+          className="rounded-lg bg-[#0B3B45] px-4 py-2 text-xs font-semibold text-white disabled:opacity-50"
+        >
+          {branchDiscountBusy ? "Saving…" : "Save branch discount"}
+        </button>
+      </form>
+
+      <section className="space-y-4 rounded-2xl border border-[#EDEFEA] bg-white p-5 shadow-sm dark:border-[#263A42] dark:bg-[#18262C]">
+        <div>
+          <h3 className="text-sm font-bold text-[#0B3B45] dark:text-cyan-200">
+            Paid Branch Add-ons
+          </h3>
+          <p className="mt-1 text-xs text-gray-500 dark:text-gray-400">
+            Each workspace includes one active sub-branch. Verify the extra payment before applying an add-on here.
+          </p>
+        </div>
+        <form onSubmit={grantBranchAddons} className="grid items-end gap-3 sm:grid-cols-2 lg:grid-cols-4">
+          <label className="text-[11px] font-semibold text-[#5B6B68] dark:text-gray-300">
+            Workspace
+            <select value={branchGrantTarget} onChange={(event) => setBranchGrantTarget(event.target.value)} className="inp mt-1 w-full" disabled={branchEntitlementsLoading || branchGrantBusy} required>
+              <option value="">Select workspace</option>
+              {branchEntitlements.map((row) => (
+                <option key={`${row.organization_id}::${row.product_id}`} value={`${row.organization_id}::${row.product_id}`}>
+                  {row.organization_name} · {getProduct(row.product_id)?.name || row.product_id} ({row.branch_limit} allowed)
+                </option>
+              ))}
+            </select>
+          </label>
+          <label className="text-[11px] font-semibold text-[#5B6B68] dark:text-gray-300">
+            Additional branches
+            <input type="number" min="1" max="100" step="1" value={branchGrantCount} onChange={(event) => setBranchGrantCount(event.target.value)} className="inp mt-1 w-full" required disabled={branchGrantBusy} />
+          </label>
+          <label className="text-[11px] font-semibold text-[#5B6B68] dark:text-gray-300">
+            Verified payment reference
+            <input value={branchPaymentReference} onChange={(event) => setBranchPaymentReference(event.target.value)} maxLength={160} minLength={4} placeholder="Receipt / transaction reference" className="inp mt-1 w-full" required disabled={branchGrantBusy} />
+          </label>
+          <button type="submit" disabled={branchGrantBusy || branchEntitlementsLoading || !branchGrantTarget} className="rounded-lg bg-[#0B3B45] px-4 py-2 text-xs font-semibold text-white disabled:opacity-50">
+            {branchGrantBusy ? "Applying…" : "Apply paid add-on"}
+          </button>
+        </form>
+      </section>
+
       {issuedToken && (
         <section className="rounded-xl border border-amber-300 dark:border-amber-700 bg-amber-50 dark:bg-amber-950/40 p-4 text-amber-950 dark:text-amber-100">
           <p className="text-sm font-semibold">
@@ -375,10 +566,62 @@ export function SubscriptionAdminPortal({ supabase, showToast }) {
                         {isBusy ? "Working…" : "Generate Token"}
                       </button>
                       {isConfirming ? (
-                        <>
+                        <div className="min-w-64 space-y-2 text-left">
+                          <label className="block text-[11px] font-semibold">
+                            Termination type
+                            <select
+                              value={terminationDraft.mode}
+                              onChange={(event) =>
+                                setTerminationDraft((draft) => ({
+                                  ...draft,
+                                  mode: event.target.value,
+                                  allowExport: false,
+                                }))
+                              }
+                              className="inp mt-1 w-full"
+                              disabled={Boolean(busyOrgId)}
+                            >
+                              <option value="standard">Policy or subscription termination</option>
+                              <option value="legal">Legal restriction</option>
+                              <option value="fraud">Fraudulent activity</option>
+                            </select>
+                          </label>
+                          <label className="block text-[11px] font-semibold">
+                            Required reason
+                            <textarea
+                              value={terminationDraft.reason}
+                              onChange={(event) =>
+                                setTerminationDraft((draft) => ({ ...draft, reason: event.target.value }))
+                              }
+                              minLength={10}
+                              maxLength={1000}
+                              rows={3}
+                              placeholder="Describe the policy breach, legal requirement, or fraud concern."
+                              className="inp mt-1 w-full"
+                              disabled={Boolean(busyOrgId)}
+                            />
+                          </label>
+                          {terminationDraft.mode === "standard" ? (
+                            <p className="text-[10px] text-gray-500">
+                              All pages lock immediately. Owner/admin export remains available for 30 days.
+                            </p>
+                          ) : (
+                            <label className="flex items-start gap-2 text-[10px] font-medium">
+                              <input
+                                type="checkbox"
+                                checked={terminationDraft.allowExport}
+                                onChange={(event) =>
+                                  setTerminationDraft((draft) => ({ ...draft, allowExport: event.target.checked }))
+                                }
+                                className="mt-0.5"
+                                disabled={Boolean(busyOrgId)}
+                              />
+                              Permit owner/admin export for 30 days
+                            </label>
+                          )}
                           <button
                             type="button"
-                            disabled={Boolean(busyOrgId)}
+                            disabled={Boolean(busyOrgId) || terminationDraft.reason.trim().length < 10}
                             onClick={() => terminateSubscription(org.id)}
                             className="px-3 py-1.5 rounded-lg bg-red-600 text-white font-semibold hover:bg-red-700 transition-colors disabled:opacity-50"
                           >
@@ -387,17 +630,23 @@ export function SubscriptionAdminPortal({ supabase, showToast }) {
                           <button
                             type="button"
                             disabled={Boolean(busyOrgId)}
-                            onClick={() => setConfirmTerminateId(null)}
+                            onClick={() => {
+                              setConfirmTerminateId(null);
+                              setTerminationDraft({ mode: "standard", reason: "", allowExport: false });
+                            }}
                             className="px-3 py-1.5 rounded-lg border border-gray-300 text-gray-600 hover:bg-gray-100 transition-colors"
                           >
                             Cancel
                           </button>
-                        </>
+                        </div>
                       ) : (
                         <button
                           type="button"
                           disabled={Boolean(busyOrgId)}
-                          onClick={() => setConfirmTerminateId(org.id)}
+                          onClick={() => {
+                            setTerminationDraft({ mode: "standard", reason: "", allowExport: false });
+                            setConfirmTerminateId(org.id);
+                          }}
                           className="px-3 py-1.5 rounded-lg bg-red-100 text-red-700 hover:bg-red-200 transition-colors disabled:opacity-50"
                         >
                           Terminate

@@ -30,8 +30,9 @@ export function PolicyConsentCheckbox({
           >
             Terms of Service &amp; Privacy Notice
           </button>{" "}
-          (v.{POLICY_VERSION}), including the 3-branch standard limit and
-          pay-as-you-go SMS terms.
+          (v.{POLICY_VERSION}), including one included active sub-branch per
+          workspace, paid add-ons for additional branches, and pay-as-you-go
+          SMS terms.
         </span>
       </label>
     </div>

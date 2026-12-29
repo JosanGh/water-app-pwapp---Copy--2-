@@ -2,6 +2,7 @@ import { createContext, useContext, useEffect, useMemo, useState } from "react";
 import { X } from "lucide-react";
 import { getOrganizationSubscriptionAccessEnd } from "../../lib/supabaseClient";
 import { PaystackSubscriptionCheckout } from "./PaystackSubscriptionCheckout";
+import { WorkspaceDataExportButton } from "./WorkspaceDataExportButton";
 
 const WorkspaceSubscriptionContext = createContext(null);
 
@@ -31,9 +32,10 @@ export function WorkspaceSubscriptionProvider({
       organization,
       session,
       isOwner,
+      showToast,
       openCheckout: () => setCheckoutOpen(true),
     }),
-    [isOwner, organization, session],
+    [isOwner, organization, session, showToast],
   );
 
   return (
@@ -60,6 +62,7 @@ export function WorkspaceSubscriptionProvider({
             <PaystackSubscriptionCheckout
               organizationId={organization?.id}
               productId={organization?.productId}
+              currentSubscription={organization?.productSubscription || organization}
               onSubscriptionSuccess={onSubscriptionSuccess}
               showToast={showToast}
             />
@@ -117,7 +120,15 @@ export function WorkspaceSubscriptionSettings() {
           {organization.name} subscription status: {status}.
         </p>
       </div>
-      <WorkspaceSubscriptionLink />
+      <div className="flex flex-wrap gap-2">
+        <WorkspaceSubscriptionLink />
+        <WorkspaceDataExportButton
+          organization={organization}
+          role={organization.role || context.session?.role}
+          terminationStatus={organization.terminationStatus}
+          showToast={context.showToast}
+        />
+      </div>
     </section>
   );
 }

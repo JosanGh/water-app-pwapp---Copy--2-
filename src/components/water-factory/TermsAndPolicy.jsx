@@ -1,7 +1,7 @@
 import React, { memo } from "react";
 import { ArrowLeft, FileText } from "lucide-react";
 
-const LAST_UPDATED = "December 2026";
+const LAST_UPDATED = "December 28, 2026";
 const COPYRIGHT_YEAR = "2027";
 
 export const POLICY_VERSION = LAST_UPDATED;
@@ -43,7 +43,7 @@ const policySections = [
     id: "subscriptions",
     title: "4. Subscriptions, Multi-Branch Limits, SMS Credits, and Billing",
     paragraphs: [
-      "Each product workspace requires its own active subscription or grace-period authorization to access live cloud operations. Standard workspace subscriptions include up to three (3) active branches and standard operational capacity limits (such as up to 500 active member records per church branch) under a single workspace license. Adding a fourth (4th) or subsequent branch, expanding branch record capacity above standard limits, or deploying custom institutional setups requires an add-on license or an Enterprise Institutional agreement.",
+      "Each registered organization may register one (1) active sub-branch under its workspace subscription. Every additional active sub-branch requires a separately paid branch add-on that has been applied to the organization, or an Enterprise Institutional agreement. Standard operational capacity limits (such as up to 500 active member records per church branch) continue to apply.",
       "For large schools, multi-branch pharmacy chains, or institutional churches requiring expanded capacity, bulk data migration, or dedicated support, separate written commercial schedules issued by MANASXPLORER will supplement these Terms.",
       "Subscriptions (Monthly, Termly, Yearly, or One-Time) are activated using valid, non-transferable activation tokens redeemed by an authorized workspace owner. One-Time activation tokens grant perpetual access to the licensed module version, subject to fair-use cloud storage limits and any optional annual cloud-hosting or maintenance renewal disclosed at the time of purchase.",
       "Optional usage-based features—including Pay-As-You-Go SMS credits and third-party payment gateway fees—are billed separately from workspace subscriptions. Purchased SMS credits are non-refundable once credited to a workspace, and delivery depends on local mobile network operators.",
@@ -91,7 +91,7 @@ const policySections = [
     id: "acceptable-use",
     title: "9. Acceptable Use and Anti-Abuse Rules",
     paragraphs: [
-      "You may use the Service only for lawful, authorized business purposes. You must not attempt to access another organization’s tenant data, probe or bypass security policies, upload malicious payloads, impersonate another user, scrape data automatically, create multiple workspaces to circumvent the three-branch or branch-capacity limits, or disrupt platform availability.",
+      "You may use the Service only for lawful, authorized business purposes. You must not attempt to access another organization’s tenant data, probe or bypass security policies, upload malicious payloads, impersonate another user, scrape data automatically, create multiple workspaces to circumvent the one-free-sub-branch or branch-capacity limits, or disrupt platform availability.",
       "If you use SMS messaging features, you must send messages only to recipients who have consented to receive them and must comply with National Communications Authority (NCA) anti-spam rules and applicable laws. We reserve the right to suspend SMS sending or workspace access if spam, fraud, or unlawful messaging is detected.",
     ],
   },

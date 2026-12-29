@@ -9,6 +9,7 @@ export type SupermarketPaymentMethod =
 
 export interface SupermarketProduct {
   id: string;
+  createdAt?: string;
   name: string;
   sku: string;
   barcode?: string;
@@ -24,6 +25,7 @@ export interface SupermarketProduct {
   wholesalePrice?: number; // optional discounted base-unit price
   taxCategory: TaxCategory;
   stockQty: number; // always stored in base units
+  stockByBranch?: Record<string, number>;
   reorderLevel: number; // in base units
   expiryDate?: string; // YYYY-MM-DD
   supplier?: string;
@@ -62,6 +64,7 @@ export interface SupermarketSale {
   date: string;
   createdAt: string;
   shiftId?: string;
+  branchId?: string;
   items: SupermarketSaleItem[];
   subtotal: number;
   discount: number;
@@ -85,6 +88,7 @@ export interface SupermarketSale {
 export interface SupermarketShift {
   id: string;
   openedAt: string;
+  branchId?: string;
   closedAt?: string;
   date: string;
   cashierId: string;

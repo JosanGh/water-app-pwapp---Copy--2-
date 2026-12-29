@@ -42,8 +42,8 @@ function getPublishableKey() {
 
 function getSecretKey() {
   return (
-    // The finalization RPC checks auth.role() for the legacy service_role claim.
-    // Prefer an explicitly configured legacy JWT, then the platform alias.
+    // The finalization RPC is EXECUTE-granted only to service_role. Accept
+    // either the legacy JWT or current Supabase secret API key.
     Deno.env.get("PAYMENT_SERVICE_ROLE_KEY") ||
     Deno.env.get("SUPABASE_SERVICE_ROLE_KEY") ||
     getDefaultKey("SUPABASE_SECRET_KEYS") ||
@@ -98,7 +98,7 @@ function getCallbackUrl() {
 
 async function initializePayment(
   token: string,
-  user: { email?: string },
+  user: { email?: string; email_confirmed_at?: string | null },
   payload: Record<string, unknown>,
 ) {
   const { organizationId, productId, planType } = payload;
@@ -109,7 +109,7 @@ async function initializePayment(
   ) {
     return respond(400, { error: "Choose a workspace and valid plan." });
   }
-  if (!user.email) {
+  if (!user.email || !user.email_confirmed_at) {
     return respond(400, { error: "A verified account email is required." });
   }
 
@@ -191,14 +191,81 @@ async function initializePayment(
   return respond(200, { authorizationUrl, reference: attempt.reference });
 }
 
+async function initializeBranchAddonPayment(
+  user: { email?: string; email_confirmed_at?: string | null },
+  payload: Record<string, unknown>,
+) {
+  const { organizationId, productId, planType } = payload;
+  const additionalBranchCount = Number(payload.additionalBranchCount);
+  if (
+    typeof organizationId !== "string" || typeof productId !== "string" ||
+    !["monthly", "yearly", "one-time"].includes(String(planType)) ||
+    !Number.isInteger(additionalBranchCount) || additionalBranchCount < 1 || additionalBranchCount > 100
+  ) return respond(400, { error: "Choose a workspace and 1 to 100 branch slots." });
+  if (!user.email || !user.email_confirmed_at) {
+    return respond(400, { error: "A verified account email is required." });
+  }
+
+  const paystackSecret = getPaystackSecret();
+  const callbackUrl = new URL("/?subscription_payment=1&payment_kind=branch_addon", getCallbackUrl()).toString();
+  const userClient = getUserClient(String(payload.accessToken || ""));
+  const randomBytes = new Uint8Array(20);
+  crypto.getRandomValues(randomBytes);
+  const reference = `ba_${Array.from(randomBytes, (byte) => byte.toString(16).padStart(2, "0")).join("")}`;
+  const { data, error } = await userClient.rpc("create_workspace_branch_addon_payment_attempt", {
+    p_organization_id: organizationId,
+    p_product_id: productId,
+    p_additional_branch_count: additionalBranchCount,
+    p_plan_type: planType,
+    p_reference: reference,
+  });
+  if (error) return respond(400, { error: error.message });
+  const attempt = Array.isArray(data) ? data[0] : data;
+  const amount = Number(attempt?.amount_minor);
+  if (!attempt?.reference || !Number.isSafeInteger(amount) || amount <= 0) {
+    return respond(500, { error: "Could not prepare the branch add-on amount." });
+  }
+  let response: Response;
+  try {
+    response = await fetch("https://api.paystack.co/transaction/initialize", {
+      method: "POST",
+      headers: { Authorization: `Bearer ${paystackSecret}`, "Content-Type": "application/json" },
+      body: JSON.stringify({
+        email: user.email,
+        amount,
+        currency: attempt.currency,
+        reference: attempt.reference,
+        callback_url: callbackUrl,
+        metadata: {
+          organization_id: organizationId,
+          product_id: productId,
+          payment_type: "branch_addon",
+          additional_branch_count: additionalBranchCount,
+        },
+      }),
+    });
+  } catch (error) {
+    console.error("Paystack branch add-on initialization failed:", error);
+    return respond(502, { error: "Could not connect to Paystack. Please try again." });
+  }
+  const result = await response.json().catch(() => null);
+  if (!response.ok || result?.status !== true || typeof result?.data?.authorization_url !== "string") {
+    return respond(502, { error: result?.message || "Paystack could not start branch add-on checkout." });
+  }
+  return respond(200, { authorizationUrl: result.data.authorization_url, reference: attempt.reference });
+}
+
 async function verifyPayment(
-  user: { id: string; email?: string },
+  user: { id: string; email?: string; email_confirmed_at?: string | null },
   payload: Record<string, unknown>,
 ) {
   const reference =
     typeof payload.reference === "string" ? payload.reference.trim() : "";
   if (!/^[A-Za-z0-9_-]{16,100}$/.test(reference)) {
     return respond(400, { error: "A valid payment reference is required." });
+  }
+  if (!user.email || !user.email_confirmed_at) {
+    return respond(403, { error: "Verify your account email before checking payment." });
   }
 
   const paystackSecret = getPaystackSecret();
@@ -246,6 +313,7 @@ async function verifyPayment(
     !verificationResponse.ok ||
     verification?.status !== true ||
     transaction?.status !== "success" ||
+    transaction?.id == null ||
     String(transaction?.reference || "") !== reference ||
     Number(transaction?.amount) !== Number(attempt.amount_minor) ||
     String(transaction?.currency || "").toUpperCase() !== attempt.currency
@@ -293,6 +361,61 @@ async function verifyPayment(
   });
 }
 
+async function verifyBranchAddonPayment(
+  user: { id: string; email?: string; email_confirmed_at?: string | null },
+  payload: Record<string, unknown>,
+) {
+  const reference = typeof payload.reference === "string" ? payload.reference.trim() : "";
+  if (!/^ba_[A-Za-z0-9_-]{16,100}$/.test(reference)) {
+    return respond(400, { error: "A valid branch add-on payment reference is required." });
+  }
+  if (!user.email || !user.email_confirmed_at) {
+    return respond(403, { error: "Verify your account email before checking payment." });
+  }
+  const serviceClient = getAdminClient();
+  const { data: attempt, error } = await serviceClient
+    .from("workspace_branch_addon_payment_attempts")
+    .select("reference, organization_id, product_id, user_id, amount_minor, currency, status, gateway_transaction_id, additional_branch_count")
+    .eq("reference", reference)
+    .eq("user_id", user.id)
+    .maybeSingle();
+  if (error) return respond(500, { error: "Could not verify this branch add-on payment." });
+  if (!attempt) return respond(404, { error: "This branch add-on payment was not found." });
+  if (attempt.status !== "paid") {
+    const response = await fetch(
+      `https://api.paystack.co/transaction/verify/${encodeURIComponent(reference)}`,
+      { headers: { Authorization: `Bearer ${getPaystackSecret()}` } },
+    );
+    const verified = await response.json().catch(() => null);
+    const transaction = verified?.data;
+    if (
+      !response.ok || verified?.status !== true || transaction?.status !== "success" ||
+      transaction?.id == null || String(transaction?.reference || "") !== reference ||
+      Number(transaction?.amount) !== Number(attempt.amount_minor) ||
+      String(transaction?.currency || "").toUpperCase() !== attempt.currency ||
+      String(transaction?.customer?.email || "").toLowerCase() !== String(user.email).toLowerCase()
+    ) return respond(402, { error: "Paystack has not confirmed the full branch add-on payment." });
+
+    const { error: finalizeError } = await serviceClient.rpc("finalize_workspace_branch_addon_payment", {
+      p_reference: reference,
+      p_gateway_transaction_id: String(transaction.id),
+      p_amount_minor: Number(transaction.amount),
+      p_currency: String(transaction.currency).toUpperCase(),
+    });
+    if (finalizeError) {
+      console.error("Verified branch add-on payment could not be applied:", finalizeError);
+      return respond(500, { error: "Payment was verified but branch access could not be applied. Contact support with your payment reference.", reference });
+    }
+  }
+  return respond(200, {
+    status: "success",
+    paymentKind: "branch_addon",
+    organizationId: attempt.organization_id,
+    productId: attempt.product_id,
+    additionalBranchCount: attempt.additional_branch_count,
+  });
+}
+
 Deno.serve(async (request) => {
   if (request.method === "OPTIONS") {
     return new Response("ok", { headers: corsHeaders });
@@ -329,17 +452,36 @@ Deno.serve(async (request) => {
     if (action === "initialize") {
       return await initializePayment(
         match[1].trim(),
-        { email: data.user.email },
+        {
+          email: data.user.email,
+          email_confirmed_at: data.user.email_confirmed_at,
+        },
         payload as Record<string, unknown>,
+      );
+    }
+    if (action === "initialize-branch-addon") {
+      return await initializeBranchAddonPayment(
+        { email: data.user.email, email_confirmed_at: data.user.email_confirmed_at },
+        { ...(payload as Record<string, unknown>), accessToken: match[1].trim() },
       );
     }
     if (action === "verify") {
       return await verifyPayment(
-        { id: data.user.id, email: data.user.email },
+        {
+          id: data.user.id,
+          email: data.user.email,
+          email_confirmed_at: data.user.email_confirmed_at,
+        },
         payload as Record<string, unknown>,
       );
     }
-    return respond(400, { error: "Choose initialize or verify payment action." });
+    if (action === "verify-branch-addon") {
+      return await verifyBranchAddonPayment(
+        { id: data.user.id, email: data.user.email, email_confirmed_at: data.user.email_confirmed_at },
+        payload as Record<string, unknown>,
+      );
+    }
+    return respond(400, { error: "Choose a supported payment action." });
   } catch (error) {
     console.error("Subscription payment function failed:", error);
     return respond(500, { error: "Subscription payment could not be processed." });

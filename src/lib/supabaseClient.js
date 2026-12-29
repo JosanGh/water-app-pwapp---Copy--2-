@@ -814,6 +814,23 @@ async function fetchWithReadCache(request, userId) {
         : request.url,
   )}`;
 
+  const readCachedResponse = async () => {
+    const cached = await idbGet(cacheKey);
+    if (!cached) return null;
+
+    const headers = new Headers(cached.headers);
+    headers.set("x-offline-cache", "stale");
+    if (cached.cachedAt) {
+      headers.set("x-offline-cache-time", cached.cachedAt);
+    }
+
+    return new Response(cached.body, {
+      status: cached.status,
+      statusText: cached.statusText,
+      headers,
+    });
+  };
+
   try {
     const response = await fetch(request.clone());
     if (response.ok) {
@@ -829,18 +846,19 @@ async function fetchWithReadCache(request, userId) {
       } catch (error) {
         console.warn("Could not cache a Supabase read response:", error);
       }
+    } else if (response.status >= 500) {
+      try {
+        const cachedResponse = await readCachedResponse();
+        if (cachedResponse) return cachedResponse;
+      } catch (cacheError) {
+        console.warn("Could not read the cached Supabase response:", cacheError);
+      }
     }
     return response;
   } catch (networkError) {
     try {
-      const cached = await idbGet(cacheKey);
-      if (cached) {
-        return new Response(cached.body, {
-          status: cached.status,
-          statusText: cached.statusText,
-          headers: cached.headers,
-        });
-      }
+      const cachedResponse = await readCachedResponse();
+      if (cachedResponse) return cachedResponse;
     } catch (cacheError) {
       console.warn("Could not read the cached Supabase response:", cacheError);
     }
@@ -1344,6 +1362,25 @@ export async function getOrganization(
     );
   }
 
+  const { data: terminationData, error: terminationError } = await client.rpc(
+    "get_workspace_termination_status",
+    {
+      p_organization_id: membership.organization_id,
+      p_product_id: productId,
+    },
+  );
+  if (terminationError) throw terminationError;
+  const terminationStatus = terminationData
+    ? {
+        isTerminated: Boolean(terminationData.is_terminated),
+        mode: terminationData.mode || null,
+        reason: terminationData.reason || null,
+        terminatedAt: terminationData.terminated_at || null,
+        exportAccessUntil: terminationData.export_access_until || null,
+        exportAllowed: Boolean(terminationData.export_allowed),
+      }
+    : null;
+
   const normalizedOrganization = {
     id: organization.id,
     name: organization.name,
@@ -1352,6 +1389,7 @@ export async function getOrganization(
     userId,
     userName: membership.full_name,
     role: membership.role,
+    terminationStatus,
 
     productSubscription: {
       subscriptionStatus: productSubscription.subscription_status,
@@ -1408,6 +1446,8 @@ export function organizationHasSubscriptionAccess(
   organization,
   now = Date.now(),
 ) {
+  if (organization?.terminationStatus?.isTerminated) return false;
+
   // Prefer product-level data, with top-level aliases retained for compatibility.
   const subscription = organization?.productSubscription || organization || {};
 
@@ -1437,6 +1477,37 @@ export function organizationHasSubscriptionAccess(
   }
 
   return false;
+}
+
+export async function exportWorkspaceData(organizationId, productId) {
+  const client = requireClient();
+  const { data, error } = await client.rpc("export_workspace_data", {
+    p_organization_id: organizationId,
+    p_product_id: productId,
+  });
+  if (error) throw error;
+  if (!data || typeof data !== "object") {
+    throw new Error("The workspace export returned no data.");
+  }
+  return data;
+}
+
+export async function getWorkspaceTerminationStatus(organizationId, productId) {
+  const client = requireClient();
+  const { data, error } = await client.rpc("get_workspace_termination_status", {
+    p_organization_id: organizationId,
+    p_product_id: productId,
+  });
+  if (error) throw error;
+  if (!data) return null;
+  return {
+    isTerminated: Boolean(data.is_terminated),
+    mode: data.mode || null,
+    reason: data.reason || null,
+    terminatedAt: data.terminated_at || null,
+    exportAccessUntil: data.export_access_until || null,
+    exportAllowed: Boolean(data.export_allowed),
+  };
 }
 
 export async function createOrganization(
@@ -1707,6 +1778,10 @@ const RECORD_COLLECTIONS = [
   "bankDeposits",
   "adminbankDeposits",
   "intake",
+  "supermarketShifts",
+  "supermarketWarehouses",
+  "supermarketWarehouseInventory",
+  "supermarketWarehouseTransfers",
   "issuance",
   "bagIntake",
   "bagIssuance",
@@ -1767,7 +1842,14 @@ function mergePharmacyBatches(catalogBatches = [], inventoryBatches = []) {
     catalogIds.add(id);
     const inventoryBatch = inventoryById.get(id);
     return inventoryBatch
-      ? { ...batch, qtyAvailable: inventoryBatch.qtyAvailable }
+      ? {
+          ...batch,
+          qtyAvailable: inventoryBatch.qtyAvailable,
+          ...(inventoryBatch.stockByBranch ? { stockByBranch: inventoryBatch.stockByBranch } : {}),
+          ...(inventoryBatch.branchId
+            ? { stockByBranch: { ...(batch.stockByBranch || {}), [inventoryBatch.branchId]: Number(inventoryBatch.qtyAvailable) || 0 } }
+            : {}),
+        }
       : { ...batch };
   });
 
@@ -1808,6 +1890,11 @@ function createEmptyRecordData() {
 }
 
 function recordCollectionItems(data, collection, productId) {
+  if (collection === "supermarketShifts") {
+    return Array.isArray(data?.supermarketShifts)
+      ? data.supermarketShifts
+      : [];
+  }
   if (collection === "machines") {
     return (data?.machines || []).map((name) => ({
       id: data?.machineRecordMetadata?.[String(name)]?.id || String(name),
@@ -1821,6 +1908,52 @@ function recordCollectionItems(data, collection, productId) {
       inventoryKey && Array.isArray(data?.settings?.[inventoryKey])
         ? data.settings[inventoryKey]
         : [];
+    if (
+      collection === "productInventory" &&
+      (productId === PRODUCTS.electricalShop.id || productId === PRODUCTS.supermarket.id)
+    ) {
+      return products.flatMap((product) => {
+        const stocks = product.stockByBranch &&
+          typeof product.stockByBranch === "object" &&
+          Object.keys(product.stockByBranch).length > 0
+          ? product.stockByBranch
+          : { main: product.stockQty };
+        return Object.entries(stocks).map(([branchId, stockQty]) => {
+            const branchMetadata = product.inventoryRecordMetadataByBranch?.[branchId] || {};
+          return {
+            id: branchId === "main" ? String(product.id) : `${product.id}::branch::${branchId}`,
+            productId: String(product.id),
+            branchId,
+            stockQty: Number(stockQty) || 0,
+            createdByUserId: branchMetadata.createdByUserId,
+            recordUpdatedAt: branchMetadata.recordUpdatedAt,
+          };
+        });
+      });
+    }
+    if (collection === "productInventory" && productId === PRODUCTS.pharmacy.id) {
+      return products.flatMap((product) => (product.batches || []).flatMap((batch) => {
+        const stocks = batch.stockByBranch && Object.keys(batch.stockByBranch).length
+          ? batch.stockByBranch
+          : { main: batch.qtyAvailable };
+        return Object.entries(stocks).map(([branchId, qtyAvailable]) => {
+          const metadata = product.inventoryRecordMetadataByBranch?.[branchId] || {};
+          return {
+            id: `${product.id}::branch::${branchId}`,
+            productId: String(product.id),
+            branchId,
+            batches: [{ id: batch.id, qtyAvailable: Number(qtyAvailable) || 0 }],
+            createdByUserId: metadata.createdByUserId,
+            recordUpdatedAt: metadata.recordUpdatedAt,
+          };
+        });
+      }).reduce((rows, row) => {
+        const existing = rows.find((item) => item.id === row.id);
+        if (existing) existing.batches.push(...row.batches);
+        else rows.push({ ...row, batches: [...row.batches] });
+        return rows;
+      }, []));
+    }
     return products.map((product) => {
       if (collection === "productInventory") {
         const syncMetadata =
@@ -1829,15 +1962,17 @@ function recordCollectionItems(data, collection, productId) {
             recordUpdatedAt: product.recordUpdatedAt,
           };
         return productId === PRODUCTS.pharmacy.id
-          ? {
+          ? { id: product.id, ...syncMetadata, batches: (product.batches || []).map((batch) => ({ id: batch.id, qtyAvailable: batch.qtyAvailable })) }
+          : {
               id: product.id,
               ...syncMetadata,
-              batches: (product.batches || []).map((batch) => ({
-                id: batch.id,
-                qtyAvailable: batch.qtyAvailable,
-              })),
-            }
-          : { id: product.id, ...syncMetadata, stockQty: product.stockQty };
+              stockQty: product.stockQty,
+              ...((productId === PRODUCTS.electricalShop.id || productId === PRODUCTS.supermarket.id) &&
+              product.stockByBranch &&
+              typeof product.stockByBranch === "object"
+                ? { stockByBranch: product.stockByBranch }
+                : {}),
+            };
       }
 
       const catalogRecord = { ...product };
@@ -1847,10 +1982,16 @@ function recordCollectionItems(data, collection, productId) {
       };
       delete catalogRecord.catalogRecordMetadata;
       delete catalogRecord.inventoryRecordMetadata;
+      delete catalogRecord.inventoryRecordMetadataByBranch;
+      if (productId === PRODUCTS.electricalShop.id || productId === PRODUCTS.supermarket.id) {
+        delete catalogRecord.stockByBranch;
+        delete catalogRecord.stockQty;
+      }
       if (productId === PRODUCTS.pharmacy.id) {
         catalogRecord.batches = (product.batches || []).map((batch) => {
           const catalogBatch = { ...batch };
           delete catalogBatch.qtyAvailable;
+          delete catalogBatch.stockByBranch;
           return catalogBatch;
         });
       } else {
@@ -1928,6 +2069,37 @@ export function applySyncedMetadata(data, updatedMeta) {
         next.settings = {
           ...next.settings,
           [inventoryKey]: next.settings[inventoryKey].map((item) => {
+            if (
+              collection === "productInventory" &&
+              item?.stockByBranch &&
+              typeof item.stockByBranch === "object"
+            ) {
+              const branchMetadata = { ...(item.inventoryRecordMetadataByBranch || {}) };
+              for (const branchId of Object.keys(item.stockByBranch)) {
+                const meta = updatedMeta[
+                  `productInventory:${String(item.id)}::branch::${branchId}`
+                ];
+                if (meta) {
+                  branchMetadata[branchId] = {
+                    createdByUserId: meta.createdByUserId ?? branchMetadata[branchId]?.createdByUserId,
+                    recordUpdatedAt: meta.recordUpdatedAt,
+                  };
+                }
+              }
+              return { ...item, inventoryRecordMetadataByBranch: branchMetadata };
+            }
+            if (collection === "productInventory" && Array.isArray(item?.batches)) {
+              const branchIds = new Set(item.batches.flatMap((batch) => Object.keys(batch.stockByBranch || {})));
+              const branchMetadata = { ...(item.inventoryRecordMetadataByBranch || {}) };
+              for (const branchId of branchIds) {
+                const meta = updatedMeta[`productInventory:${String(item.id)}::branch::${branchId}`];
+                if (meta) branchMetadata[branchId] = {
+                  createdByUserId: meta.createdByUserId ?? branchMetadata[branchId]?.createdByUserId,
+                  recordUpdatedAt: meta.recordUpdatedAt,
+                };
+              }
+              return { ...item, inventoryRecordMetadataByBranch: branchMetadata };
+            }
             const meta =
               updatedMeta[`${collection}:${String(item?.id)}`];
             return meta
@@ -2070,6 +2242,11 @@ export function buildOrganizationRecordChanges(
     bagTypes: nextData?.bagTypes || [],
   };
 
+  if (productId === PRODUCTS.electricalShop.id) {
+    delete previousSettings.settings.electricalQuotes;
+    delete nextSettings.settings.electricalQuotes;
+  }
+
   const productInventoryKey = PRODUCT_INVENTORY_SETTINGS[productId];
   if (productInventoryKey) {
     delete previousSettings.settings[productInventoryKey];
@@ -2170,6 +2347,13 @@ export function verifyOrganizationRecordChanges(
       const remoteSettingsObj = { ...(remoteData.settings || {}) };
       if (productInventoryKey) {
         delete remoteSettingsObj[productInventoryKey];
+      }
+      // Electrical quotes are stored per branch in their own table and are
+      // deliberately excluded from organizationSettings writes in
+      // buildOrganizationRecordChanges(). Exclude them here too so a branch
+      // activation or deactivation verifies against the same settings shape.
+      if (productId === PRODUCTS.electricalShop.id) {
+        delete remoteSettingsObj.electricalQuotes;
       }
 
       const remoteSettings = {
@@ -2452,13 +2636,26 @@ export async function fetchFromSupabase(organization) {
           if (inventoryKey) {
             tenantData.settings[inventoryKey] ||= [];
             const products = tenantData.settings[inventoryKey];
+            const branchScopedInventory =
+              row.collection === "productInventory" &&
+              (organization.productId === PRODUCTS.pharmacy.id ||
+                organization.productId === PRODUCTS.electricalShop.id ||
+                organization.productId === PRODUCTS.supermarket.id);
+            const branchProductId = branchScopedInventory
+              ? String(recordData.productId || row.record_id.split("::branch::")[0])
+              : String(row.record_id);
+            const inventoryBranchId = branchScopedInventory
+              ? String(recordData.branchId || (row.record_id.includes("::branch::")
+                ? row.record_id.split("::branch::").slice(1).join("::")
+                : "main"))
+              : "";
             const existingIndex = products.findIndex(
-              (product) => String(product.id) === String(row.record_id),
+              (product) => String(product.id) === branchProductId,
             );
             const product =
               existingIndex >= 0
                 ? { ...products[existingIndex] }
-                : { id: row.record_id };
+              : { id: branchProductId };
 
             if (row.collection === "productCatalog") {
               Object.assign(product, recordData);
@@ -2476,20 +2673,36 @@ export async function fetchFromSupabase(organization) {
                       batches: (recordData.batches || []).map((batch) => ({
                         id: batch.id,
                         qtyAvailable: batch.qtyAvailable,
+                        branchId: inventoryBranchId,
                       })),
                     }
                   : {
-                      id: row.record_id,
+                      id: branchScopedInventory ? branchProductId : row.record_id,
                       stockQty: recordData.stockQty,
+                        ...(branchScopedInventory
+                        ? {
+                            stockByBranch: {
+                              ...(product.stockByBranch || {}),
+                              [inventoryBranchId]: Number(recordData.stockQty) || 0,
+                            },
+                            stockQty: inventoryBranchId === "main"
+                              ? Number(recordData.stockQty) || 0
+                              : Number(product.stockQty) || 0,
+                          }
+                        : {}),
                     };
               const legacyCatalog = { ...recordData };
               delete legacyCatalog.id;
               delete legacyCatalog.stockQty;
+              delete legacyCatalog.productId;
+              delete legacyCatalog.branchId;
               if (organization.productId === PRODUCTS.pharmacy.id) {
                 legacyCatalog.batches = (recordData.batches || []).map(
                   (batch) => {
                     const catalogBatch = { ...batch };
                     delete catalogBatch.qtyAvailable;
+                    delete catalogBatch.branchId;
+                    delete catalogBatch.stockByBranch;
                     return catalogBatch;
                   },
                 );
@@ -2517,15 +2730,25 @@ export async function fetchFromSupabase(organization) {
               Object.assign(product, inventoryRecord);
             }
 
-            product.id = row.record_id;
-            product[
-              row.collection === "productCatalog"
-                ? "catalogRecordMetadata"
-                : "inventoryRecordMetadata"
-            ] = {
-              createdByUserId: row.created_by,
-              recordUpdatedAt: row.updated_at,
-            };
+            product.id = branchScopedInventory ? branchProductId : row.record_id;
+            if (branchScopedInventory) {
+              product.inventoryRecordMetadataByBranch = {
+                ...(product.inventoryRecordMetadataByBranch || {}),
+                [inventoryBranchId]: {
+                  createdByUserId: row.created_by,
+                  recordUpdatedAt: row.updated_at,
+                },
+              };
+            } else {
+              product[
+                row.collection === "productCatalog"
+                  ? "catalogRecordMetadata"
+                  : "inventoryRecordMetadata"
+              ] = {
+                createdByUserId: row.created_by,
+                recordUpdatedAt: row.updated_at,
+              };
+            }
             if (existingIndex >= 0) products[existingIndex] = product;
             else products.push(product);
             continue;
@@ -2551,6 +2774,35 @@ export async function fetchFromSupabase(organization) {
     if (!rows || rows.length < pageSize) break;
 
     offset += pageSize;
+  }
+
+  if (organization.productId === PRODUCTS.electricalShop.id) {
+    const { data: branchQuoteRows, error: branchQuotesError } = await supabase
+      .from("electrical_branch_quotes")
+      .select("branch_id, quote_id, data, updated_at")
+      .eq("organization_id", organization.id)
+      .order("branch_id")
+      .order("quote_id");
+    if (branchQuotesError) {
+      // Older/live workspaces may not have the optional branch quote table yet.
+      // Do not turn a missing quote feature into a failed tenant load: the rest
+      // of the workspace records are valid and should still open in the PWA.
+      if (branchQuotesError.code === "PGRST205" || branchQuotesError.code === "42P01") {
+        console.warn(
+          "Electrical branch quote storage is not installed; continuing with available workspace data.",
+        );
+      } else {
+        console.error("Electrical branch quotes could not be loaded:", branchQuotesError.message);
+        return { success: false, error: branchQuotesError };
+      }
+    } else {
+      tenantData.settings.electricalQuotes = (branchQuoteRows || []).map((row) => ({
+        ...(row.data || {}),
+        id: row.quote_id,
+        branchId: row.branch_id,
+        recordUpdatedAt: row.updated_at,
+      }));
+    }
   }
 
   const { data: memberships, error: membershipError } = await supabase

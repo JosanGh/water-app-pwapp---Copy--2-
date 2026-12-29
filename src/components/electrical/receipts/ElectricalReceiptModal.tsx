@@ -126,6 +126,12 @@ export const ElectricalReceiptModal = memo(function ElectricalReceiptModal({
                 <span>{fmtGHS(sale.cashAmount)}</span>
               </div>
             )}
+            {sale.cashTendered !== undefined && (
+              <>
+                <div className="flex justify-between"><span>Cash Received</span><span>{fmtGHS(sale.cashTendered)}</span></div>
+                {Number(sale.changeDue) > 0 && <div className="flex justify-between font-semibold"><span>Change</span><span>{fmtGHS(sale.changeDue)}</span></div>}
+              </>
+            )}
             {Number(sale.momoAmount) > 0 && (
               <div className="flex justify-between">
                 <span>MoMo Paid</span>

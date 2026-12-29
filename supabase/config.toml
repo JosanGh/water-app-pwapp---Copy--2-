@@ -1,2 +1,7 @@
 [functions.subscription-payment]
 verify_jwt = true
+
+[functions.paystack-webhook]
+# Paystack cannot send a Supabase JWT. The function validates Paystack's
+# HMAC signature before reading the event or touching subscription state.
+verify_jwt = false

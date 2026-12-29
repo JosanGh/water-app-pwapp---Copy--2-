@@ -1,7 +1,11 @@
 import {
   Component,
+  Suspense,
+  lazy,
   useCallback,
+  useEffect,
   useMemo,
+  useRef,
   useState,
   type ReactNode,
 } from "react";
@@ -12,15 +16,20 @@ import {
   Receipt,
   Settings2,
   ShoppingCart,
+  Warehouse,
 } from "lucide-react";
 import { fmtGHS, todayISO, uid } from "../../lib/helpers";
+import { supabase } from "../../lib/supabaseClient";
 import {
   analyzeInventory,
   applySaleToProducts,
+  computeShiftReconciliation,
   DEFAULT_TAX_CONFIG,
+  getSupermarketProductsForBranch,
   restoreSaleToProducts,
   roundMoney,
   roundQty,
+  saveSupermarketProductsForBranch,
 } from "./engine";
 import { ReceiptModal } from "./ReceiptModal";
 import { PosRegisterTab } from "./pos/PosRegisterTab";
@@ -28,6 +37,12 @@ import { InventoryTab } from "./inventory/InventoryTab";
 import { CashbookTab } from "./cashbook/CashbookTab";
 import { ShiftReportsTab } from "./reports/ShiftReportsTab";
 import { StoreSettingsTab } from "./settings/StoreSettingsTab";
+import {
+  WarehouseManagementTab,
+  type SupermarketWarehouse,
+  type SupermarketWarehouseInventory,
+  type SupermarketWarehouseTransfer,
+} from "./warehouse/WarehouseManagementTab";
 import type {
   SupermarketProduct,
   SupermarketSale,
@@ -46,6 +61,24 @@ const DEFAULT_CATEGORIES = [
   "Personal Care",
   "General Groceries",
 ];
+
+const MainBranchExtensions = lazy(() => import("./branches/main/MainBranchExtensions"));
+const SubBranchExtensions = lazy(() => import("./branches/sub-branch/SubBranchExtensions"));
+
+type SupermarketBranchAccess = { branch_id: string; branch_name?: string; branch_role: string };
+
+function readCachedBranchAccess(key: string): SupermarketBranchAccess[] | null {
+  if (typeof window === "undefined" || !key) return null;
+  try {
+    const value = window.localStorage.getItem(key);
+    if (!value) return null;
+    const parsed = JSON.parse(value);
+    if (!Array.isArray(parsed)) return null;
+    return parsed.filter((item) => item && typeof item.branch_id === "string" && typeof item.branch_role === "string");
+  } catch {
+    return null;
+  }
+}
 
 class TabBoundary extends Component<
   { children: ReactNode; tabName: string },
@@ -89,9 +122,11 @@ interface SupermarketDashboardProps {
     updater: (prev: Record<string, any>) => Record<string, any>,
     action: string,
     detail: string,
-  ) => void;
-  session?: { id?: string; name?: string; role?: string };
+    options?: { branchId?: string },
+  ) => void | boolean | Promise<unknown>;
+  session?: { id?: string; userId?: string; name?: string; role?: string };
   organization?: { id?: string; name?: string; role?: string };
+  branchId?: string;
   syncStatus?: string;
   showToast?: (msg: string, tone?: "ok" | "warn") => void;
   onSaveBusinessDetails?: (details: {
@@ -106,9 +141,10 @@ interface SupermarketDashboardProps {
 
 export function SupermarketDashboard({
   data = {},
-  mutate,
+  mutate: mutateWorkspace,
   session = {},
   organization = {},
+  branchId = "main",
   syncStatus = "idle",
   showToast,
   onSaveBusinessDetails,
@@ -117,7 +153,174 @@ export function SupermarketDashboard({
 }: SupermarketDashboardProps) {
   const role = String(session?.role || organization?.role || "cashier").toLowerCase();
   const isOwner = role === "owner";
-  const canManageInventory = role === "owner" || role === "manager";
+  const [branchAccess, setBranchAccess] = useState<SupermarketBranchAccess[]>([]);
+  const [branchAccessStatus, setBranchAccessStatus] = useState<"loading" | "ready" | "offline" | "error">("loading");
+  const [branchAccessIdentity, setBranchAccessIdentity] = useState("");
+  const legacyShiftMigrationRef = useRef("");
+  const registeredBranches = useMemo(
+    () => Array.isArray(data?.settings?.workspaceBranches)
+      ? data.settings.workspaceBranches.filter((branch: any) => branch?.id && branch.status === "active")
+      : [],
+    [data?.settings?.workspaceBranches],
+  );
+  const branchAccessCacheKey = organization?.id && (session?.userId || session?.id)
+    ? `supermarket-branch-access:${organization.id}:${session.userId || session.id}`
+    : "";
+  useEffect(() => {
+    let active = true;
+    const applyCached = () => {
+      const cached = readCachedBranchAccess(branchAccessCacheKey);
+      if (!active) return;
+      setBranchAccess(cached || []);
+      setBranchAccessStatus(cached ? "offline" : "error");
+      setBranchAccessIdentity(cached ? branchAccessCacheKey : "");
+    };
+    const loadAccess = async () => {
+      if (isOwner) {
+        setBranchAccessStatus("ready");
+        return;
+      }
+      if (!organization?.id || !supabase) {
+        setBranchAccess([]);
+        setBranchAccessStatus("error");
+        setBranchAccessIdentity("");
+        return;
+      }
+      if (typeof navigator !== "undefined" && !navigator.onLine) {
+        applyCached();
+        return;
+      }
+      setBranchAccessStatus("loading");
+      try {
+        const { data: access, error } = await supabase.rpc(
+          "get_my_supermarket_branch_access",
+          { p_organization_id: organization.id },
+        );
+        if (!active) return;
+        if (error || !Array.isArray(access)) {
+          setBranchAccess([]);
+          setBranchAccessStatus("error");
+          setBranchAccessIdentity("");
+          return;
+        }
+        const next = access.filter((item: any) => item?.branch_id && item?.branch_role).map((item: any) => ({
+          branch_id: String(item.branch_id),
+          branch_role: String(item.branch_role),
+          ...(item.branch_name ? { branch_name: String(item.branch_name) } : {}),
+        }));
+        setBranchAccess(next);
+        setBranchAccessStatus("ready");
+        setBranchAccessIdentity(branchAccessCacheKey);
+        try { if (branchAccessCacheKey) window.localStorage.setItem(branchAccessCacheKey, JSON.stringify(next)); } catch { /* cache is optional */ }
+      } catch {
+        if (!active) return;
+        if (typeof navigator !== "undefined" && !navigator.onLine) applyCached();
+        else {
+          setBranchAccess([]);
+          setBranchAccessStatus("error");
+          setBranchAccessIdentity("");
+        }
+      }
+    };
+    void loadAccess();
+    const onOnline = () => { void loadAccess(); };
+    const onOffline = () => { if (!isOwner) applyCached(); };
+    const onFocus = () => {
+      if (!isOwner && (typeof navigator === "undefined" || navigator.onLine)) void loadAccess();
+    };
+    window.addEventListener("online", onOnline);
+    window.addEventListener("offline", onOffline);
+    window.addEventListener("focus", onFocus);
+    return () => {
+      active = false;
+      window.removeEventListener("online", onOnline);
+      window.removeEventListener("offline", onOffline);
+      window.removeEventListener("focus", onFocus);
+    };
+  }, [branchAccessCacheKey, isOwner, organization?.id]);
+  useEffect(() => {
+    const legacyShifts = data?.settings?.supermarketShifts;
+    const migrationKey = String(organization?.id || "");
+    if (
+      !isOwner ||
+      !migrationKey ||
+      !Array.isArray(legacyShifts) ||
+      legacyShifts.length === 0 ||
+      legacyShiftMigrationRef.current === migrationKey ||
+      (typeof navigator !== "undefined" && !navigator.onLine)
+    ) return;
+
+    const nextShiftById = new Map<string, SupermarketShift>();
+    for (const shift of Array.isArray(data?.supermarketShifts) ? data.supermarketShifts : []) {
+      if (shift?.id) nextShiftById.set(String(shift.id), shift);
+    }
+    for (const shift of legacyShifts as SupermarketShift[]) {
+      if (shift?.id && !nextShiftById.has(String(shift.id))) {
+        nextShiftById.set(String(shift.id), { ...shift, branchId: shift.branchId || "main" });
+      }
+    }
+    const nextShifts = [...nextShiftById.values()];
+    const accepted = mutateWorkspace(
+      (prev) => {
+        const settings = { ...(prev.settings || {}) };
+        delete settings.supermarketShifts;
+        return {
+          ...prev,
+          settings,
+          supermarketShifts: nextShifts,
+        };
+      },
+      "Move Supermarket shifts into branch records",
+      "Legacy shifts were assigned to the main location.",
+    );
+    if (accepted !== false) legacyShiftMigrationRef.current = migrationKey;
+  }, [data, isOwner, mutateWorkspace, organization?.id]);
+  const allBranchOptions = useMemo(
+    () => [
+      { id: "main", name: `${data?.businessDetails?.name || organization?.name || "Main store"} · Main location` },
+      ...registeredBranches.map((branch: any) => ({ id: String(branch.id), name: String(branch.name || "Sub-branch") })),
+    ],
+    [data?.businessDetails?.name, organization?.name, registeredBranches],
+  );
+  const branchOptions = isOwner
+    ? allBranchOptions
+    : branchAccess.flatMap((access) => {
+        if (access.branch_id === "main") return [allBranchOptions[0]];
+        const registered = allBranchOptions.find((branch: any) => branch.id === access.branch_id);
+        return registered ? [{ ...registered, name: access.branch_name || registered.name }] : [];
+      });
+  const branchSelectionKey = `supermarket-active-branch:${organization?.id || "local"}:${session?.userId || session?.id || "unknown-user"}`;
+  const [selectedBranchId, setSelectedBranchId] = useState(() => {
+    if (typeof window === "undefined") return branchId;
+    return window.sessionStorage.getItem(branchSelectionKey) || branchId;
+  });
+  const activeBranchId = branchOptions.some((branch: any) => branch.id === selectedBranchId)
+    ? selectedBranchId
+    : branchOptions[0]?.id || "main";
+  const mutate = useCallback(
+    (updater: (prev: Record<string, any>) => Record<string, any>, action: string, detail: string) =>
+      mutateWorkspace(updater, action, detail, { branchId: activeBranchId }),
+    [activeBranchId, mutateWorkspace],
+  );
+  const effectiveRole = isOwner
+    ? "owner"
+    : branchAccess.find((access) => access.branch_id === activeBranchId)?.branch_role || "";
+  const canManageInventory = effectiveRole === "owner" || effectiveRole === "manager";
+  const canAccessCashbook = ["owner", "manager", "cashier"].includes(effectiveRole);
+  const branchAccessReady = isOwner || (
+    branchAccessIdentity === branchAccessCacheKey &&
+    (branchAccessStatus === "ready" || branchAccessStatus === "offline")
+  );
+  useEffect(() => {
+    if (typeof window === "undefined") return;
+    const saved = window.sessionStorage.getItem(branchSelectionKey);
+    setSelectedBranchId(saved || branchId);
+  }, [branchSelectionKey, branchId]);
+  const handleBranchChange = (nextBranchId: string) => {
+    setSelectedBranchId(nextBranchId);
+    if (typeof window !== "undefined") window.sessionStorage.setItem(branchSelectionKey, nextBranchId);
+    setReceiptSale(null);
+  };
   const isMigrationLocked =
     syncStatus === "migration_required" || syncStatus === "legacy_conflict";
 
@@ -130,12 +333,17 @@ export function SupermarketDashboard({
             { id: "reports", label: "Z-Report & Profit", icon: BarChart3 },
           ]
         : []),
-      { id: "cashbook", label: "Sales & Cashbook", icon: Receipt },
+      ...(canAccessCashbook
+        ? [{ id: "cashbook", label: "Sales & Cashbook", icon: Receipt }]
+        : []),
       ...(isOwner
-        ? [{ id: "settings", label: "Store & Team", icon: Settings2 }]
+        ? [
+            { id: "warehouses", label: "Warehouses", icon: Warehouse },
+            { id: "settings", label: "Store & Team", icon: Settings2 },
+          ]
         : []),
     ],
-    [canManageInventory, isOwner],
+    [canAccessCashbook, canManageInventory, isOwner],
   );
 
   const [localTab, setLocalTab] = useState("pos");
@@ -154,12 +362,13 @@ export function SupermarketDashboard({
 
   const [receiptSale, setReceiptSale] = useState<SupermarketSale | null>(null);
 
-  const products: SupermarketProduct[] = useMemo(
-    () =>
-      Array.isArray(data?.settings?.supermarketProducts)
-        ? data.settings.supermarketProducts
-        : [],
+  const productCatalog: SupermarketProduct[] = useMemo(
+    () => Array.isArray(data?.settings?.supermarketProducts) ? data.settings.supermarketProducts : [],
     [data?.settings?.supermarketProducts],
+  );
+  const products: SupermarketProduct[] = useMemo(
+    () => getSupermarketProductsForBranch(productCatalog, activeBranchId),
+    [productCatalog, activeBranchId],
   );
   const categories: string[] = useMemo(
     () =>
@@ -190,10 +399,12 @@ export function SupermarketDashboard({
 
   const shifts: SupermarketShift[] = useMemo(
     () =>
-      Array.isArray(data?.settings?.supermarketShifts)
-        ? data.settings.supermarketShifts
+      Array.isArray(data?.supermarketShifts) && data.supermarketShifts.length > 0
+        ? data.supermarketShifts.filter((shift: SupermarketShift) => (shift.branchId || "main") === activeBranchId)
+        : Array.isArray(data?.settings?.supermarketShifts)
+          ? data.settings.supermarketShifts.filter((shift: SupermarketShift) => (shift.branchId || "main") === activeBranchId)
         : [],
-    [data?.settings?.supermarketShifts],
+    [data?.supermarketShifts, data?.settings?.supermarketShifts, activeBranchId],
   );
   const activeShift = useMemo(
     () =>
@@ -204,26 +415,30 @@ export function SupermarketDashboard({
       null,
     [session?.id, shifts],
   );
+  const canCloseActiveShift = Boolean(
+    activeShift &&
+    (canManageInventory || activeShift.cashierId === (session?.id || "")),
+  );
 
   const sales: SupermarketSale[] = useMemo(
-    () => (Array.isArray(data?.sales) ? data.sales : []),
-    [data?.sales],
+    () => (Array.isArray(data?.sales) ? data.sales : []).filter((sale: SupermarketSale) => (sale.branchId || "main") === activeBranchId),
+    [data?.sales, activeBranchId],
   );
   const intake = useMemo(
-    () => (Array.isArray(data?.intake) ? data.intake : []),
-    [data?.intake],
+    () => (Array.isArray(data?.intake) ? data.intake : []).filter((item: any) => (item.branchId || "main") === activeBranchId),
+    [data?.intake, activeBranchId],
   );
   const debtPayments = useMemo(
-    () => (Array.isArray(data?.debtPayments) ? data.debtPayments : []),
-    [data?.debtPayments],
+    () => (Array.isArray(data?.debtPayments) ? data.debtPayments : []).filter((item: any) => (item.branchId || "main") === activeBranchId),
+    [data?.debtPayments, activeBranchId],
   );
   const expenses = useMemo(
-    () => (Array.isArray(data?.expenses) ? data.expenses : []),
-    [data?.expenses],
+    () => (Array.isArray(data?.expenses) ? data.expenses : []).filter((item: any) => (item.branchId || "main") === activeBranchId),
+    [data?.expenses, activeBranchId],
   );
   const bankDeposits = useMemo(
-    () => (Array.isArray(data?.bankDeposits) ? data.bankDeposits : []),
-    [data?.bankDeposits],
+    () => (Array.isArray(data?.bankDeposits) ? data.bankDeposits : []).filter((item: any) => (item.branchId || "main") === activeBranchId),
+    [data?.bankDeposits, activeBranchId],
   );
 
   const today = todayISO();
@@ -292,6 +507,7 @@ export function SupermarketDashboard({
     (openingFloat: number) => {
       const shift: SupermarketShift = {
         id: uid(),
+        branchId: activeBranchId,
         openedAt: new Date().toISOString(),
         date: todayISO(),
         cashierId: session?.id || "",
@@ -302,20 +518,17 @@ export function SupermarketDashboard({
       mutate(
         (prev) => ({
           ...prev,
-          settings: {
-            ...prev?.settings,
-            supermarketShifts: [shift, ...(prev?.settings?.supermarketShifts || [])].slice(
-              0,
-              60,
-            ),
-          },
+          supermarketShifts: [
+            shift,
+            ...(prev?.supermarketShifts || prev?.settings?.supermarketShifts || []),
+          ].slice(0, 600),
         }),
         "Opened Supermarket Shift",
         `Float: ${fmtGHS(openingFloat)}`,
       );
       showToast?.("Register shift opened!");
     },
-    [mutate, session?.id, session?.name, showToast],
+    [activeBranchId, mutate, session?.id, session?.name, showToast],
   );
 
   const handleCloseShift = useCallback(
@@ -323,12 +536,9 @@ export function SupermarketDashboard({
       mutate(
         (prev) => ({
           ...prev,
-          settings: {
-            ...prev?.settings,
-            supermarketShifts: (prev?.settings?.supermarketShifts || []).map(
+          supermarketShifts: (prev?.supermarketShifts || prev?.settings?.supermarketShifts || []).map(
               (s: SupermarketShift) => (s.id === closedShift.id ? closedShift : s),
             ),
-          },
         }),
         "Closed Supermarket Shift",
         `${closedShift.cashierName} · Cash variance: ${fmtGHS(closedShift.cashVariance || 0)}`,
@@ -337,19 +547,210 @@ export function SupermarketDashboard({
     [mutate],
   );
 
+  const handleCloseActiveShift = useCallback(
+    (countedCash: number, countedMomo: number, notes?: string) => {
+      if (!activeShift) return;
+      const shiftSales = sales.filter(
+        (sale) => sale.shiftId === activeShift.id || (!sale.shiftId && sale.date === activeShift.date),
+      );
+      const cashSales = shiftSales.reduce((sum, sale) => sum + (Number(sale.cashAmount) || 0), 0);
+      const momoSales = shiftSales.reduce((sum, sale) => sum + (Number(sale.momoAmount) || 0), 0);
+      const shiftDebts = debtPayments.filter((payment) => payment.date === activeShift.date);
+      const cashDebtRepayments = shiftDebts
+        .filter((payment) => String(payment.method || "").toLowerCase() === "cash")
+        .reduce((sum, payment) => sum + (Number(payment.amount) || 0), 0);
+      const momoDebtRepayments = shiftDebts
+        .filter((payment) => String(payment.method || "").toLowerCase() !== "cash")
+        .reduce((sum, payment) => sum + (Number(payment.amount) || 0), 0);
+      const cashExpenses = expenses
+        .filter((expense) => expense.date === activeShift.date)
+        .reduce((sum, expense) => sum + (Number(expense.amount) || 0), 0);
+      const deposits = bankDeposits
+        .filter((deposit) => deposit.date === activeShift.date)
+        .reduce((sum, deposit) => sum + (Number(deposit.amount) || 0), 0);
+      const reconciliation = computeShiftReconciliation({
+        openingFloat: activeShift.openingFloat,
+        cashSales,
+        momoSales,
+        cashDebtRepayments,
+        momoDebtRepayments,
+        cashExpenses,
+        bankDeposits: deposits,
+        countedCash,
+        countedMomo,
+      });
+      handleCloseShift({
+        ...activeShift,
+        status: "closed",
+        closedAt: new Date().toISOString(),
+        expectedCash: reconciliation.expectedCash,
+        countedCash,
+        expectedMomo: reconciliation.expectedMomo,
+        countedMomo,
+        cashVariance: reconciliation.cashVariance,
+        momoVariance: reconciliation.momoVariance,
+        notes,
+      });
+      showToast?.("Shift closed and variance logged.");
+    },
+    [activeShift, bankDeposits, debtPayments, expenses, handleCloseShift, sales, showToast],
+  );
+
+  const handleCreateWarehouse = useCallback(
+    (warehouse: SupermarketWarehouse) => {
+      mutate(
+        (prev) => ({
+          ...prev,
+          supermarketWarehouses: [warehouse, ...(prev.supermarketWarehouses || [])],
+        }),
+        "Added Supermarket Warehouse",
+        warehouse.name,
+      );
+      showToast?.(`Warehouse ${warehouse.name} added.`);
+    },
+    [mutate, showToast],
+  );
+
+  const handleReceiveWarehouseStock = useCallback(
+    (entry: { warehouseId: string; productId: string; quantity: number; reference?: string; notes?: string }) => {
+      const quantity = roundQty(entry.quantity);
+      const warehouse = (data.supermarketWarehouses || []).find(
+        (item: SupermarketWarehouse) => item.id === entry.warehouseId && item.status === "active",
+      );
+      const product = productCatalog.find((item) => item.id === entry.productId);
+      if (!warehouse || !product || quantity <= 0) {
+        showToast?.("Choose an active warehouse and product and enter a positive quantity.", "warn");
+        return;
+      }
+      const inventoryId = `${entry.warehouseId}::${entry.productId}`;
+      const movement: SupermarketWarehouseTransfer = {
+        id: uid(),
+        kind: "supplier_receipt",
+        warehouseId: entry.warehouseId,
+        productId: entry.productId,
+        quantity,
+        fromName: entry.reference || "Supplier",
+        toName: warehouse.name,
+        reference: entry.reference,
+        notes: entry.notes,
+        createdAt: new Date().toISOString(),
+        createdByName: session?.name || "Owner",
+      };
+      mutate(
+        (prev) => {
+          const rows = prev.supermarketWarehouseInventory || [];
+          const current = rows.find((item: SupermarketWarehouseInventory) => item.id === inventoryId);
+          const nextInventory = {
+            id: inventoryId,
+            warehouseId: entry.warehouseId,
+            productId: entry.productId,
+            stockQty: roundQty((Number(current?.stockQty) || 0) + quantity),
+          };
+          return {
+            ...prev,
+            supermarketWarehouseInventory: current
+              ? rows.map((item: SupermarketWarehouseInventory) => item.id === inventoryId ? nextInventory : item)
+              : [nextInventory, ...rows],
+            supermarketWarehouseTransfers: [movement, ...(prev.supermarketWarehouseTransfers || [])],
+          };
+        },
+        "Received Supermarket Warehouse Stock",
+        `${product.name}: +${quantity} ${product.baseUnit} at ${warehouse.name}`,
+      );
+      showToast?.(`Received ${quantity} ${product.baseUnit} of ${product.name} into ${warehouse.name}.`);
+    },
+    [data.supermarketWarehouses, mutate, productCatalog, session?.name, showToast],
+  );
+
+  const handleTransferWarehouseStock = useCallback(
+    (entry: { warehouseId: string; productId: string; branchId: string; quantity: number; reference?: string; notes?: string }) => {
+      const quantity = roundQty(entry.quantity);
+      const warehouse = (data.supermarketWarehouses || []).find(
+        (item: SupermarketWarehouse) => item.id === entry.warehouseId && item.status === "active",
+      );
+      const product = productCatalog.find((item) => item.id === entry.productId);
+      const branch = allBranchOptions.find((item) => item.id === entry.branchId);
+      const currentWarehouseQty = (data.supermarketWarehouseInventory || []).find(
+        (item: SupermarketWarehouseInventory) => item.warehouseId === entry.warehouseId && item.productId === entry.productId,
+      )?.stockQty || 0;
+      if (!warehouse || !product || !branch || quantity <= 0 || quantity > currentWarehouseQty) {
+        showToast?.("Warehouse stock changed or is insufficient. Refresh and check the available quantity.", "warn");
+        return;
+      }
+      const inventoryId = `${entry.warehouseId}::${entry.productId}`;
+      const movement: SupermarketWarehouseTransfer = {
+        id: uid(),
+        kind: "store_transfer",
+        warehouseId: entry.warehouseId,
+        productId: entry.productId,
+        quantity,
+        fromName: warehouse.name,
+        toName: branch.name,
+        branchId: entry.branchId,
+        reference: entry.reference,
+        notes: entry.notes,
+        createdAt: new Date().toISOString(),
+        createdByName: session?.name || "Owner",
+      };
+      mutate(
+        (prev) => {
+          const warehouseRows = prev.supermarketWarehouseInventory || [];
+          const current = warehouseRows.find((item: SupermarketWarehouseInventory) => item.id === inventoryId);
+          if (!current || Number(current.stockQty) < quantity) return prev;
+          const storeCatalog = Array.isArray(prev.settings?.supermarketProducts)
+            ? prev.settings.supermarketProducts
+            : [];
+          const branchProducts = getSupermarketProductsForBranch(storeCatalog, entry.branchId);
+          const destinationProduct = branchProducts.find((item) => item.id === entry.productId);
+          if (!destinationProduct) return prev;
+          const updatedBranchProducts = branchProducts.map((item) => item.id === entry.productId
+            ? { ...item, stockQty: roundQty(Number(item.stockQty) + quantity) }
+            : item);
+          const nextWarehouseStock = {
+            ...current,
+            stockQty: roundQty(Number(current.stockQty) - quantity),
+          };
+          return {
+            ...prev,
+            settings: {
+              ...prev.settings,
+              supermarketProducts: saveSupermarketProductsForBranch(
+                storeCatalog,
+                updatedBranchProducts,
+                entry.branchId,
+              ),
+            },
+            supermarketWarehouseInventory: warehouseRows.map((item: SupermarketWarehouseInventory) => item.id === inventoryId ? nextWarehouseStock : item),
+            supermarketWarehouseTransfers: [movement, ...(prev.supermarketWarehouseTransfers || [])],
+          };
+        },
+        "Transferred Warehouse Stock to Store",
+        `${product.name}: ${quantity} ${product.baseUnit} from ${warehouse.name} to ${branch.name}`,
+      );
+      showToast?.(`Transferred ${quantity} ${product.baseUnit} of ${product.name} to ${branch.name}.`);
+    },
+    [allBranchOptions, data.supermarketWarehouses, data.supermarketWarehouseInventory, mutate, productCatalog, session?.name, showToast],
+  );
+
   const handleCompleteSale = useCallback(
-    (newSale: SupermarketSale) => {
+    (sale: SupermarketSale) => {
+      const newSale = { ...sale, branchId: activeBranchId };
       mutate(
         (prev) => {
           const list = Array.isArray(prev?.settings?.supermarketProducts)
             ? prev.settings.supermarketProducts
             : [];
+          const branchProducts = getSupermarketProductsForBranch(list, activeBranchId);
           return {
             ...prev,
             sales: [newSale, ...(prev?.sales || [])],
             settings: {
               ...prev?.settings,
-              supermarketProducts: applySaleToProducts(list, newSale.items),
+              supermarketProducts: saveSupermarketProductsForBranch(
+                list,
+                applySaleToProducts(branchProducts, newSale.items),
+                activeBranchId,
+              ),
             },
           };
         },
@@ -359,7 +760,7 @@ export function SupermarketDashboard({
       setReceiptSale(newSale);
       showToast?.(`Sale ${newSale.receiptNo} completed!`);
     },
-    [mutate, showToast],
+    [activeBranchId, mutate, showToast],
   );
 
   const handleVoidSale = useCallback(
@@ -370,12 +771,18 @@ export function SupermarketDashboard({
           const list = Array.isArray(prev?.settings?.supermarketProducts)
             ? prev.settings.supermarketProducts
             : [];
+          const branchIdForSale = sale.branchId || activeBranchId;
+          const branchProducts = getSupermarketProductsForBranch(list, branchIdForSale);
           return {
             ...prev,
             sales: (prev?.sales || []).filter((s: SupermarketSale) => s.id !== sale.id),
             settings: {
               ...prev?.settings,
-              supermarketProducts: restoreSaleToProducts(list, sale),
+              supermarketProducts: saveSupermarketProductsForBranch(
+                list,
+                restoreSaleToProducts(branchProducts, sale),
+                branchIdForSale,
+              ),
             },
           };
         },
@@ -384,7 +791,7 @@ export function SupermarketDashboard({
       );
       showToast?.("Sale voided and stock restored.");
     },
-    [isOwner, mutate, showToast],
+    [activeBranchId, isOwner, mutate, showToast],
   );
 
   const handleSaveProduct = useCallback(
@@ -396,13 +803,15 @@ export function SupermarketDashboard({
           )
             ? prev.settings.supermarketProducts
             : [];
+          const branchProducts = getSupermarketProductsForBranch(list, activeBranchId);
+          const nextBranchProducts = isEdit
+            ? branchProducts.map((p) => (p.id === product.id ? product : p))
+            : [product, ...branchProducts];
           return {
             ...prev,
             settings: {
               ...prev?.settings,
-              supermarketProducts: isEdit
-                ? list.map((p) => (p.id === product.id ? product : p))
-                : [product, ...list],
+              supermarketProducts: saveSupermarketProductsForBranch(list, nextBranchProducts, activeBranchId),
             },
           };
         },
@@ -411,7 +820,7 @@ export function SupermarketDashboard({
       );
       showToast?.(isEdit ? "Product updated!" : "Product added to catalog!");
     },
-    [mutate, showToast],
+    [activeBranchId, mutate, showToast],
   );
 
   const handleDeleteProduct = useCallback(
@@ -446,9 +855,8 @@ export function SupermarketDashboard({
           )
             ? prev.settings.supermarketProducts
             : [];
-          const existingNames = new Set(
-            existing.map((p) => p.name.trim().toLowerCase()),
-          );
+          const branchProducts = getSupermarketProductsForBranch(existing, activeBranchId);
+          const existingNames = new Set(branchProducts.map((p) => p.name.trim().toLowerCase()));
           const uniqueNew: SupermarketProduct[] = [];
           for (const item of imported) {
             const key = item.name.trim().toLowerCase();
@@ -456,7 +864,14 @@ export function SupermarketDashboard({
               skippedCount += 1;
             } else {
               existingNames.add(key);
-              uniqueNew.push(item);
+              uniqueNew.push({
+                ...item,
+                stockQty: activeBranchId === "main" ? item.stockQty : 0,
+                stockByBranch: {
+                  ...(item.stockByBranch || (activeBranchId !== "main" ? { main: 0 } : {})),
+                  [activeBranchId]: item.stockQty,
+                },
+              });
             }
           }
           addedCount = uniqueNew.length;
@@ -475,7 +890,7 @@ export function SupermarketDashboard({
         `Imported ${addedCount} products${skippedCount ? ` (${skippedCount} duplicates skipped)` : ""}.`,
       );
     },
-    [mutate, showToast],
+    [activeBranchId, mutate, showToast],
   );
 
   const handleRestockProduct = useCallback(
@@ -492,6 +907,7 @@ export function SupermarketDashboard({
         id: uid(),
         date: todayISO(),
         productId: params.product.id,
+        branchId: activeBranchId,
         productName: params.product.name,
         sku: params.product.sku,
         supplier: params.supplier,
@@ -510,24 +926,23 @@ export function SupermarketDashboard({
           )
             ? prev.settings.supermarketProducts
             : [];
+          const branchProducts = getSupermarketProductsForBranch(list, activeBranchId);
+          const nextBranchProducts = branchProducts.map((p) =>
+            p.id === params.product.id
+              ? {
+                  ...p,
+                  stockQty: roundQty((Number(p.stockQty) || 0) + params.baseQtyAdded),
+                  costPrice: params.unitCostPerBase > 0 ? params.unitCostPerBase : p.costPrice,
+                  expiryDate: params.expiryDate || p.expiryDate,
+                }
+              : p,
+          );
           return {
             ...prev,
             intake: [intakeEntry, ...(prev?.intake || [])],
             settings: {
               ...prev?.settings,
-              supermarketProducts: list.map((p) =>
-                p.id === params.product.id
-                  ? {
-                      ...p,
-                      stockQty: roundQty((Number(p.stockQty) || 0) + params.baseQtyAdded),
-                      costPrice:
-                        params.unitCostPerBase > 0
-                          ? params.unitCostPerBase
-                          : p.costPrice,
-                      expiryDate: params.expiryDate || p.expiryDate,
-                    }
-                  : p,
-              ),
+              supermarketProducts: saveSupermarketProductsForBranch(list, nextBranchProducts, activeBranchId),
             },
           };
         },
@@ -536,13 +951,31 @@ export function SupermarketDashboard({
       );
       showToast?.(`Restocked +${params.displayQtyLabel} ${params.product.name}`);
     },
-    [mutate, session?.name, showToast],
+    [activeBranchId, mutate, session?.name, showToast],
   );
+
+  if (!branchAccessReady && !isOwner) {
+    return (
+      <div role="status" className="rounded-2xl border border-slate-200 bg-white p-6 text-sm text-slate-700 dark:border-slate-700 dark:bg-slate-900 dark:text-slate-200">
+        {branchAccessStatus === "error"
+          ? "Branch access could not be verified. Reconnect or ask the workspace owner to check your assignment."
+          : "Checking your supermarket branch access…"}
+      </div>
+    );
+  }
+  if (!isOwner && (!branchOptions.length || !effectiveRole)) {
+    return (
+      <div role="alert" className="rounded-2xl border border-red-200 bg-red-50 p-6 text-sm text-red-900 dark:border-red-900 dark:bg-red-950/30 dark:text-red-200">
+        You do not have an active supermarket branch assignment. Ask the workspace owner to assign your branch.
+      </div>
+    );
+  }
 
   return (
     <div className="space-y-5">
       <header className="overflow-hidden rounded-3xl bg-gradient-to-br from-[#0B3B45] via-[#12505C] to-[#1C8C9E] p-5 text-white shadow-lg shadow-[#0B3B45]/10 sm:p-6">
-        <div className="mb-5">
+        <div className="mb-5 flex flex-col gap-4 sm:flex-row sm:items-start sm:justify-between">
+          <div>
           <p className="mb-1 text-[10px] font-bold uppercase tracking-[0.2em] text-white/65">
             Retail operations
           </p>
@@ -552,6 +985,20 @@ export function SupermarketDashboard({
           <p className="mt-1 text-sm text-white/75">
             Offline-first checkout, carton and piece stock, tax, and shift reconciliation.
           </p>
+          </div>
+          {branchOptions.length > 1 && (
+            <label className="grid gap-1 text-xs font-semibold text-white/80">
+              Active location
+              <select
+                value={activeBranchId}
+                onChange={(event) => handleBranchChange(event.target.value)}
+                className="min-w-52 rounded-xl border border-white/20 bg-[#0B3B45]/70 px-3 py-2 text-sm text-white outline-none focus-visible:ring-2 focus-visible:ring-white"
+                aria-label="Select supermarket branch"
+              >
+                {branchOptions.map((branch: any) => <option key={branch.id} value={branch.id} className="text-slate-900">{branch.name}</option>)}
+              </select>
+            </label>
+          )}
         </div>
 
         <div className="grid grid-cols-2 gap-2.5 sm:grid-cols-4">
@@ -651,15 +1098,17 @@ export function SupermarketDashboard({
       )}
 
       {activeTab === "pos" && (
-        <TabBoundary tabName="POS Checkout" key="pos">
+        <TabBoundary tabName="POS Checkout" key={`pos:${activeBranchId}`}>
           <PosRegisterTab
             products={products}
             categories={categories}
             taxConfig={taxConfig}
             activeShift={activeShift}
+            canCloseShift={canCloseActiveShift}
             cashierName={session?.name || "Cashier"}
             isMigrationLocked={isMigrationLocked}
             onOpenShift={handleOpenShift}
+            onCloseShift={handleCloseActiveShift}
             onCompleteSale={handleCompleteSale}
             showToast={showToast}
           />
@@ -667,7 +1116,7 @@ export function SupermarketDashboard({
       )}
 
       {activeTab === "inventory" && canManageInventory && (
-        <TabBoundary tabName="Inventory & Expiry" key="inventory">
+        <TabBoundary tabName="Inventory & Expiry" key={`inventory:${activeBranchId}`}>
           <InventoryTab
             products={products}
             intake={intake}
@@ -684,7 +1133,7 @@ export function SupermarketDashboard({
       )}
 
       {activeTab === "cashbook" && (
-        <TabBoundary tabName="Sales & Cashbook" key="cashbook">
+        <TabBoundary tabName="Sales & Cashbook" key={`cashbook:${activeBranchId}`}>
           <CashbookTab
             sales={sales}
             debtPayments={debtPayments}
@@ -705,7 +1154,7 @@ export function SupermarketDashboard({
               mutate(
                 (prev) => ({
                   ...prev,
-                  debtPayments: [entry, ...(prev?.debtPayments || [])],
+                debtPayments: [{ ...entry, branchId: activeBranchId }, ...(prev?.debtPayments || [])],
                 }),
                 "Customer Credit Repayment",
                 `${entry.customerName || "Customer"} paid ${fmtGHS(entry.amount)}`,
@@ -716,7 +1165,7 @@ export function SupermarketDashboard({
               mutate(
                 (prev) => ({
                   ...prev,
-                  expenses: [entry, ...(prev?.expenses || [])],
+                expenses: [{ ...entry, branchId: activeBranchId }, ...(prev?.expenses || [])],
                 }),
                 "Supermarket Expense",
                 `${String(entry.category)}: ${fmtGHS(Number(entry.amount) || 0)}`,
@@ -727,7 +1176,7 @@ export function SupermarketDashboard({
               mutate(
                 (prev) => ({
                   ...prev,
-                  bankDeposits: [entry, ...(prev?.bankDeposits || [])],
+                bankDeposits: [{ ...entry, branchId: activeBranchId }, ...(prev?.bankDeposits || [])],
                 }),
                 "Supermarket Bank Deposit",
                 `${String(entry.bankName)}: ${fmtGHS(Number(entry.amount) || 0)}`,
@@ -740,7 +1189,7 @@ export function SupermarketDashboard({
       )}
 
       {activeTab === "reports" && canManageInventory && (
-        <TabBoundary tabName="Z-Report & Profit" key="reports">
+        <TabBoundary tabName="Z-Report & Profit" key={`reports:${activeBranchId}`}>
           <ShiftReportsTab
             products={products}
             sales={sales}
@@ -752,6 +1201,24 @@ export function SupermarketDashboard({
             todayRevenue={summary.todayRevenue}
             todayProfit={summary.todayProfit}
             onCloseShift={handleCloseShift}
+            showToast={showToast}
+          />
+        </TabBoundary>
+      )}
+
+      {activeTab === "warehouses" && isOwner && (
+        <TabBoundary tabName="Warehouses" key="warehouses">
+          <WarehouseManagementTab
+            products={productCatalog}
+            branches={allBranchOptions}
+            warehouses={(data.supermarketWarehouses || []) as SupermarketWarehouse[]}
+            inventory={(data.supermarketWarehouseInventory || []) as SupermarketWarehouseInventory[]}
+            transfers={(data.supermarketWarehouseTransfers || []) as SupermarketWarehouseTransfer[]}
+            ownerName={session?.name || "Owner"}
+            isMigrationLocked={isMigrationLocked}
+            onCreateWarehouse={handleCreateWarehouse}
+            onReceiveStock={handleReceiveWarehouseStock}
+            onTransferStock={handleTransferWarehouseStock}
             showToast={showToast}
           />
         </TabBoundary>
@@ -785,6 +1252,16 @@ export function SupermarketDashboard({
             }}
             showToast={showToast}
           />
+        </TabBoundary>
+      )}
+
+      {activeBranchId === "main" ? (
+        <TabBoundary tabName="Supermarket Main features">
+          <Suspense fallback={null}><MainBranchExtensions branchId={activeBranchId} /></Suspense>
+        </TabBoundary>
+      ) : (
+        <TabBoundary tabName="Supermarket sub-branch features">
+          <Suspense fallback={null}><SubBranchExtensions branchId={activeBranchId} /></Suspense>
         </TabBoundary>
       )}
 

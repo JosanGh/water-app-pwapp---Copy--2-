@@ -1,4 +1,4 @@
-import { Component, useMemo, useState, type ReactNode } from "react";
+import { Component, Suspense, lazy, useEffect, useMemo, useState, type ReactNode } from "react";
 import {
   Zap,
   Package,
@@ -7,10 +7,12 @@ import {
   Receipt,
   Wallet,
   Settings,
+  Boxes,
   AlertTriangle,
 } from "lucide-react";
 import { fmtGHS, todayISO, uid } from "../../lib/helpers";
 import { DEFAULT_EXPENSE_CATEGORIES } from "../../lib/storage";
+import { supabase } from "../../lib/supabaseClient";
 import type {
   ElectricalBankDeposit,
   ElectricalDebtPayment,
@@ -23,11 +25,14 @@ import type {
 import {
   computeElectricalInventoryValuation,
   deductElectricalStock,
+  getElectricalProductsForBranch,
   roundMoney,
   roundQty,
+  saveElectricalProductsForBranch,
 } from "./engine";
 import { ElectricalPosTab } from "./pos/ElectricalPosTab";
 import { ElectricalInventoryTab } from "./inventory/ElectricalInventoryTab";
+import { ElectricalStockPage } from "./inventory/ElectricalStockPage";
 import { ElectricalQuotesCashbookTab } from "./cashbook/ElectricalQuotesCashbookTab";
 import { ElectricalSettingsTab } from "./settings/ElectricalSettingsTab";
 import { ElectricalReceiptModal } from "./receipts/ElectricalReceiptModal";
@@ -42,6 +47,48 @@ const DEFAULT_ELECTRICAL_CATEGORIES = [
   "Earthing & Surge",
   "Tools & Meters",
 ];
+const MAIN_BRANCH_ID = "main";
+const ElectricalSubBranchExtensions = lazy(
+  () => import("./branches/sub-branch/ElectricalSubBranchExtensions"),
+);
+const ElectricalMainBranchExtensions = lazy(
+  () => import("./branches/main/ElectricalMainBranchExtensions"),
+);
+type ElectricalBranchAccess = {
+  branch_id: string;
+  branch_role: string;
+  branch_name?: string;
+};
+
+function readCachedElectricalBranchAccess(key: string): ElectricalBranchAccess[] | null {
+  if (typeof window === "undefined" || !key) return null;
+  try {
+    const value = window.localStorage.getItem(key);
+    if (!value) return null;
+    const parsed = JSON.parse(value);
+    if (!Array.isArray(parsed)) return null;
+    return parsed.filter((item) =>
+      item && typeof item.branch_id === "string" && typeof item.branch_role === "string",
+    );
+  } catch {
+    return null;
+  }
+}
+
+function saveBranchProducts(
+  prev: Record<string, any>,
+  branchId: string,
+  branchProducts: ElectricalProduct[],
+) {
+  const catalog: ElectricalProduct[] = Array.isArray(prev.settings?.electricalProducts)
+    ? prev.settings.electricalProducts
+    : [];
+  const nextCatalog = saveElectricalProductsForBranch(catalog, branchProducts, branchId, MAIN_BRANCH_ID);
+  return {
+    ...prev,
+    settings: { ...prev.settings, electricalProducts: nextCatalog },
+  };
+}
 
 class TabBoundary extends Component<
   { tabName: string; children: ReactNode },
@@ -86,7 +133,7 @@ export interface ElectricalShopDashboardProps {
     updater: (prev: Record<string, any>) => Record<string, any>,
     action: string,
     detail?: string,
-  ) => void;
+  ) => void | boolean | Promise<void | boolean>;
   session?: { name?: string; role?: string; userId?: string };
   organization?: { id?: string; name?: string; role?: string } | null;
   syncStatus?: string;
@@ -112,45 +159,217 @@ export function ElectricalShopDashboard({
   onSaveBusinessDetails,
   showToast = () => {},
 }: ElectricalShopDashboardProps) {
-  const userRole = String(session?.role || "cashier").toLowerCase();
+  const workspaceRole = String(session?.role || "cashier").toLowerCase();
   const userName = session?.name || "Staff";
-  const isCashierOnly = userRole === "cashier";
-  const isDriverOnly = userRole === "driver";
-  const isOwner = userRole === "owner";
-  const canManageShop = userRole === "owner" || userRole === "manager";
-  const intake: Array<Record<string, unknown>> = Array.isArray(data?.intake)
-    ? data.intake
+  const isOwner = workspaceRole === "owner";
+  const registeredBranches = Array.isArray(data?.settings?.workspaceBranches)
+    ? data.settings.workspaceBranches.filter((branch: any) => branch?.id && branch?.status === "active")
     : [];
+  const [paidBranchSlots, setPaidBranchSlots] = useState(0);
+  const [branchAccess, setBranchAccess] = useState<ElectricalBranchAccess[]>([]);
+  const [branchAccessStatus, setBranchAccessStatus] = useState<"loading" | "ready" | "offline" | "error">("loading");
+  useEffect(() => {
+    let active = true;
+    const loadBranchAccess = async () => {
+      if (!organization?.id || !supabase) {
+        setPaidBranchSlots(0);
+        return;
+      }
+      try {
+        const { data: entitlement, error } = await supabase.rpc(
+          "get_workspace_branch_entitlement",
+          { p_organization_id: organization.id, p_product_id: "electrical-shop" },
+        );
+        if (!active) return;
+        const row = Array.isArray(entitlement) ? entitlement[0] : entitlement;
+        setPaidBranchSlots(error ? 0 : Math.max(0, Number(row?.paid_branch_count) || 0));
+      } catch {
+        if (active) setPaidBranchSlots(0);
+      }
+    };
+    void loadBranchAccess();
+    return () => { active = false; };
+  }, [organization?.id]);
+  useEffect(() => {
+    let active = true;
+    const cacheKey = organization?.id && session?.userId
+      ? `electrical-branch-access:${organization.id}:${session.userId}`
+      : "";
+    const loadBranchRoles = async () => {
+      if (!organization?.id) {
+        setBranchAccess([]);
+        setBranchAccessStatus("error");
+        return;
+      }
+
+      const applyCachedBranchAccess = () => {
+        const cached = readCachedElectricalBranchAccess(cacheKey);
+        if (!active) return;
+        if (cached) {
+          setBranchAccess(cached);
+          setBranchAccessStatus("offline");
+        } else {
+          setBranchAccess([]);
+          setBranchAccessStatus("error");
+        }
+      };
+
+      if (typeof navigator !== "undefined" && !navigator.onLine) {
+        applyCachedBranchAccess();
+        return;
+      }
+      if (!supabase) {
+        setBranchAccess([]);
+        setBranchAccessStatus("error");
+        return;
+      }
+
+      setBranchAccessStatus("loading");
+      try {
+        const { data: roles, error } = await supabase.rpc(
+          "get_my_electrical_branch_access",
+          { p_organization_id: organization.id },
+        );
+        if (!active) return;
+        if (error || !Array.isArray(roles)) {
+          if (typeof navigator !== "undefined" && !navigator.onLine) applyCachedBranchAccess();
+          else {
+            setBranchAccess([]);
+            setBranchAccessStatus("error");
+          }
+          return;
+        }
+        const nextAccess = roles
+          .filter((role: any) => role?.branch_id && role?.branch_role)
+          .map((role: any) => ({
+            branch_id: String(role.branch_id),
+            branch_role: String(role.branch_role),
+            ...(role.branch_name ? { branch_name: String(role.branch_name) } : {}),
+          }));
+        setBranchAccess(nextAccess);
+        setBranchAccessStatus("ready");
+        try {
+          if (cacheKey) window.localStorage.setItem(cacheKey, JSON.stringify(nextAccess));
+        } catch {
+          // The online branch list still works when browser storage is unavailable.
+        }
+      } catch {
+        if (!active) return;
+        if (typeof navigator !== "undefined" && !navigator.onLine) applyCachedBranchAccess();
+        else {
+          setBranchAccess([]);
+          setBranchAccessStatus("error");
+        }
+      }
+    };
+    void loadBranchRoles();
+    const handleOnline = () => { void loadBranchRoles(); };
+    const handleFocus = () => {
+      if (typeof navigator === "undefined" || navigator.onLine) void loadBranchRoles();
+    };
+    const handleOffline = () => {
+      const cached = readCachedElectricalBranchAccess(cacheKey);
+      if (!active) return;
+      if (cached) {
+        setBranchAccess(cached);
+        setBranchAccessStatus("offline");
+      } else {
+        setBranchAccess([]);
+        setBranchAccessStatus("error");
+      }
+    };
+    window.addEventListener("online", handleOnline);
+    window.addEventListener("offline", handleOffline);
+    window.addEventListener("focus", handleFocus);
+    return () => {
+      active = false;
+      window.removeEventListener("online", handleOnline);
+      window.removeEventListener("offline", handleOffline);
+      window.removeEventListener("focus", handleFocus);
+    };
+  }, [organization?.id, session?.userId, workspaceRole]);
+  const branchLimit = 1 + paidBranchSlots;
+  const allowedBranchIds = new Set(branchAccess.map((access) => access.branch_id));
+  const branchOptions = [
+    ...(isOwner || allowedBranchIds.has(MAIN_BRANCH_ID)
+      ? [{ id: MAIN_BRANCH_ID, name: `${data?.businessDetails?.name || organization?.name || "Main shop"} · Main location` }]
+      : []),
+    ...registeredBranches
+      .slice(0, branchLimit)
+      .filter((branch: any) => isOwner || allowedBranchIds.has(String(branch.id)))
+      .map((branch: any) => ({ id: String(branch.id), name: String(branch.name) })),
+  ];
 
   const [internalTab, setInternalTab] = useState<ElectricalTabId>("pos");
-  const currentTab: ElectricalTabId = isDriverOnly
-    ? "pos"
+  const branchSelectionKey = `electrical-active-branch:${organization?.id || "local"}:${session?.userId || "unknown-user"}`;
+  const [selectedBranchId, setSelectedBranchId] = useState(() =>
+    typeof window === "undefined"
+      ? MAIN_BRANCH_ID
+      : window.sessionStorage.getItem(branchSelectionKey) || MAIN_BRANCH_ID,
+  );
+  useEffect(() => {
+    if (typeof window === "undefined") return;
+    const savedBranchId = window.sessionStorage.getItem(branchSelectionKey);
+    setSelectedBranchId(savedBranchId || MAIN_BRANCH_ID);
+  }, [branchSelectionKey]);
+  const activeBranchId = branchOptions.some((branch) => branch.id === selectedBranchId)
+    ? selectedBranchId
+    : branchOptions[0]?.id || MAIN_BRANCH_ID;
+  const activeBranch = branchOptions.find((branch) => branch.id === activeBranchId);
+  const activeLocationName = activeBranchId === MAIN_BRANCH_ID
+    ? data?.businessDetails?.name || organization?.name || "Main shop"
+    : activeBranch?.name || "Sub-branch";
+  const userRole = isOwner
+    ? "owner"
+    : branchAccess.find((access) => access.branch_id === activeBranchId)?.branch_role || workspaceRole;
+  const isCashierOnly = userRole === "cashier";
+  const isDriverOnly = userRole === "driver";
+  const canManageShop = userRole === "owner" || userRole === "manager";
+  const allowedElectricalTabs: ElectricalTabId[] = isDriverOnly
+    ? ["pos"]
     : isCashierOnly
-    ? activeSection === "cashbook"
-      ? "cashbook"
-      : activeSection || internalTab === "pos" || internalTab === "cashbook"
-        ? (activeSection || internalTab)
-        : "pos"
-    : activeSection || internalTab;
+      ? ["pos", "quotes", "sales", "cashbook"]
+      : ["pos", "inventory", "stock", "quotes", "sales", "cashbook", "settings"];
+  const requestedTab = activeSection || internalTab;
+  const currentTab: ElectricalTabId = allowedElectricalTabs.includes(requestedTab)
+    ? requestedTab
+    : "pos";
 
   const [receiptSale, setReceiptSale] = useState<ElectricalSaleRecord | null>(null);
+  useEffect(() => {
+    if (!receiptSale) return;
+    const receiptBranchId = receiptSale.branchId || MAIN_BRANCH_ID;
+    if (activeBranchId !== receiptBranchId) {
+      setReceiptSale(null);
+      return;
+    }
+    if (!isOwner) {
+      const stillAllowed =
+        (branchAccessStatus === "ready" || branchAccessStatus === "offline") &&
+        branchAccess.some((access) => access.branch_id === receiptBranchId);
+      if (!stillAllowed) setReceiptSale(null);
+    }
+  }, [isOwner, receiptSale, branchAccessStatus, branchAccess, activeBranchId]);
 
   const isMigrationLocked =
     syncStatus === "migration_required" || syncStatus === "legacy_conflict";
 
+  const catalog: ElectricalProduct[] = Array.isArray(data?.settings?.electricalProducts)
+    ? data.settings.electricalProducts
+    : [];
   const products: ElectricalProduct[] = useMemo(
-    () =>
-      Array.isArray(data?.settings?.electricalProducts)
-        ? data.settings.electricalProducts
-        : [],
-    [data?.settings?.electricalProducts],
+    () => getElectricalProductsForBranch(catalog, activeBranchId, MAIN_BRANCH_ID),
+    [catalog, activeBranchId],
+  );
+  const intake: Array<Record<string, unknown>> = useMemo(
+    () => (Array.isArray(data?.intake) ? data.intake : [])
+      .filter((record: any) => String(record.branchId || MAIN_BRANCH_ID) === activeBranchId),
+    [data?.intake, activeBranchId],
   );
   const quotes: ElectricalQuote[] = useMemo(
-    () =>
-      Array.isArray(data?.settings?.electricalQuotes)
-        ? data.settings.electricalQuotes
-        : [],
-    [data?.settings?.electricalQuotes],
+    () => (Array.isArray(data?.settings?.electricalQuotes) ? data.settings.electricalQuotes : [])
+      .filter((quote: ElectricalQuote) => (quote.branchId || MAIN_BRANCH_ID) === activeBranchId),
+    [data?.settings?.electricalQuotes, activeBranchId],
   );
   const electricalCategories: string[] = Array.isArray(data?.settings?.electricalCategories)
     ? data.settings.electricalCategories
@@ -166,20 +385,24 @@ export function ElectricalShopDashboard({
     : DEFAULT_EXPENSE_CATEGORIES || ["Utility & ECG", "Shop Rent", "Transport", "Miscellaneous"];
 
   const sales: ElectricalSaleRecord[] = useMemo(
-    () => (Array.isArray(data?.sales) ? data.sales : []),
-    [data?.sales],
+    () => (Array.isArray(data?.sales) ? data.sales : [])
+      .filter((sale: ElectricalSaleRecord) => (sale.branchId || MAIN_BRANCH_ID) === activeBranchId),
+    [data?.sales, activeBranchId],
   );
   const debtPayments: ElectricalDebtPayment[] = useMemo(
-    () => (Array.isArray(data?.debtPayments) ? data.debtPayments : []),
-    [data?.debtPayments],
+    () => (Array.isArray(data?.debtPayments) ? data.debtPayments : [])
+      .filter((payment: ElectricalDebtPayment) => (payment.branchId || MAIN_BRANCH_ID) === activeBranchId),
+    [data?.debtPayments, activeBranchId],
   );
   const expenses: ElectricalExpense[] = useMemo(
-    () => (Array.isArray(data?.expenses) ? data.expenses : []),
-    [data?.expenses],
+    () => (Array.isArray(data?.expenses) ? data.expenses : [])
+      .filter((expense: ElectricalExpense) => (expense.branchId || MAIN_BRANCH_ID) === activeBranchId),
+    [data?.expenses, activeBranchId],
   );
   const bankDeposits: ElectricalBankDeposit[] = useMemo(
-    () => (Array.isArray(data?.bankDeposits) ? data.bankDeposits : []),
-    [data?.bankDeposits],
+    () => (Array.isArray(data?.bankDeposits) ? data.bankDeposits : [])
+      .filter((deposit: ElectricalBankDeposit) => (deposit.branchId || MAIN_BRANCH_ID) === activeBranchId),
+    [data?.bankDeposits, activeBranchId],
   );
 
   const today = todayISO();
@@ -209,26 +432,34 @@ export function ElectricalShopDashboard({
   const handleCompleteSale = (
     sale: ElectricalSaleRecord,
     nextProducts?: ElectricalProduct[],
+    options?: { printReceipt?: boolean },
   ) => {
     if (!mutate) {
       showToast("Workspace persistence is not connected in App.jsx yet.", "warn");
-      return;
+      return false;
     }
     const resolvedProducts =
       nextProducts ?? deductElectricalStock(products, sale.items || []);
-    mutate(
-      (prev) => ({
-        ...prev,
-        sales: [sale, ...(prev.sales || [])],
-        settings: {
-          ...prev.settings,
-          electricalProducts: resolvedProducts,
-        },
-      }),
+    const saveResult = mutate(
+      (prev) => {
+        const withBranchProducts = saveBranchProducts(prev, activeBranchId, resolvedProducts);
+        return {
+          ...withBranchProducts,
+          sales: [{ ...sale, branchId: activeBranchId }, ...(prev.sales || [])],
+        };
+      },
       "Completed Electrical Sale",
       `${sale.receiptNo} · ${fmtGHS(sale.totalAmount)}`,
     );
-    setReceiptSale(sale);
+    return Promise.resolve(saveResult).then((saved) => {
+      if (saved === false) return false;
+      if (options?.printReceipt !== false) setReceiptSale({ ...sale, branchId: activeBranchId });
+      else {
+        setReceiptSale(null);
+        showToast(`Sale ${sale.receiptNo} saved.`, "ok");
+      }
+      return true;
+    });
   };
 
   const handleSaveSingleProduct = (product: ElectricalProduct, isEdit: boolean) => {
@@ -240,11 +471,7 @@ export function ElectricalShopDashboard({
 
     mutate(
       (prev) => ({
-        ...prev,
-        settings: {
-          ...prev.settings,
-          electricalProducts: nextProducts,
-        },
+        ...saveBranchProducts(prev, activeBranchId, nextProducts),
       }),
       isEdit ? "Updated Electrical Item" : "Added Electrical Item",
       `${product.name} (${product.sku})`,
@@ -257,11 +484,7 @@ export function ElectricalShopDashboard({
     const nextProducts = products.filter((p) => p.id !== product.id);
     mutate(
       (prev) => ({
-        ...prev,
-        settings: {
-          ...prev.settings,
-          electricalProducts: nextProducts,
-        },
+        ...saveBranchProducts(prev, activeBranchId, nextProducts),
       }),
       "Deleted Electrical Item",
       `${product.name} (${product.sku})`,
@@ -310,43 +533,74 @@ export function ElectricalShopDashboard({
       qtyLabel: displayQtyLabel,
       totalCost,
       supplier,
+      branchId: activeBranchId,
       receivedBy: userName,
     };
 
     mutate(
-      (prev) => ({
-        ...prev,
-        intake: [intakeEntry, ...(prev.intake || [])],
-        settings: {
-          ...prev.settings,
-          electricalProducts: nextProducts,
-        },
-      }),
+      (prev) => {
+        const withBranchProducts = saveBranchProducts(prev, activeBranchId, nextProducts);
+        return {
+          ...withBranchProducts,
+          intake: [intakeEntry, ...(prev.intake || [])],
+        };
+      },
       "Received Electrical Stock",
       `${product.name} (+${displayQtyLabel})`,
     );
     showToast(`Recorded stock intake for ${product.name}.`);
   };
 
-  const handleSaveQuote = (quote: ElectricalQuote) => {
-    if (!mutate) return;
+  const persistBranchQuotes = async (nextQuotes: ElectricalQuote[]) => {
+    if (!organization?.id || !supabase) {
+      showToast("Cloud branch quote storage is unavailable.", "warn");
+      return false;
+    }
+    const { error } = await supabase.rpc("save_electrical_branch_quotes", {
+      p_organization_id: organization.id,
+      p_branch_id: activeBranchId,
+      p_quotes: nextQuotes.map((quote) => ({ ...quote, branchId: activeBranchId })),
+    });
+    if (error) {
+      showToast(error.message || "Could not save quotes for this branch.", "warn");
+      return false;
+    }
+    return true;
+  };
+
+  const handleSaveQuote = async (quote: ElectricalQuote): Promise<boolean> => {
+    if (!mutate) return false;
+    const nextQuotes = [
+      { ...quote, branchId: activeBranchId },
+      ...quotes.filter((item) => item.id !== quote.id),
+    ];
+    if (!(await persistBranchQuotes(nextQuotes))) return false;
     mutate(
       (prev) => ({
         ...prev,
         settings: {
           ...prev.settings,
-          electricalQuotes: [quote, ...(prev.settings?.electricalQuotes || [])],
+          electricalQuotes: [
+            ...(prev.settings?.electricalQuotes || []).filter(
+              (item: ElectricalQuote) => (item.branchId || MAIN_BRANCH_ID) !== activeBranchId,
+            ),
+            ...nextQuotes,
+          ],
         },
       }),
       "Saved Contractor Quote",
       `${quote.quoteNumber} · ${quote.customerName}`,
     );
+    return true;
   };
 
   const visibleTabs: Array<{ id: ElectricalTabId; label: string; icon: typeof Zap }> = [
     { id: "pos", label: "Point of Sale", icon: ShoppingCart },
     ...(canManageShop
       ? [{ id: "inventory" as const, label: "Inventory & Reels", icon: Package }]
+      : []),
+    ...(canManageShop
+      ? [{ id: "stock" as const, label: "Stock & Intake", icon: Boxes }]
       : []),
     ...(!isDriverOnly
       ? [
@@ -360,6 +614,33 @@ export function ElectricalShopDashboard({
       : []),
   ];
 
+  if (!isOwner && branchAccessStatus !== "ready" && branchAccessStatus !== "offline") {
+    return (
+      <section
+        role="status"
+        className="rounded-2xl border border-amber-300 bg-amber-50 p-5 text-sm text-amber-950 dark:border-amber-700 dark:bg-amber-950/40 dark:text-amber-100"
+      >
+        <h1 className="font-bold">Branch access is unavailable</h1>
+        <p className="mt-1">
+          {branchAccessStatus === "loading"
+            ? "Checking your Electrical Shop branch access…"
+            : "Connect to the internet and retry so the workspace can verify your assigned branch."}
+        </p>
+      </section>
+    );
+  }
+  if (!isOwner && branchOptions.length === 0) {
+    return (
+      <section
+        role="status"
+        className="rounded-2xl border border-amber-300 bg-amber-50 p-5 text-sm text-amber-950 dark:border-amber-700 dark:bg-amber-950/40 dark:text-amber-100"
+      >
+        <h1 className="font-bold">No active branch access</h1>
+        <p className="mt-1">Ask the workspace owner to assign you to an active Electrical Shop branch.</p>
+      </section>
+    );
+  }
+
   return (
     <div className="space-y-5">
       {!mutate && (
@@ -369,34 +650,59 @@ export function ElectricalShopDashboard({
         >
           <AlertTriangle size={16} />
           <span>
-            Connect props to &lt;ElectricalShopDashboard /&gt; in App.jsx to enable live offline/cloud sync.
+            Connect props to <ElectricalShopDashboard /> in App.jsx to enable live offline/cloud sync.
           </span>
         </div>
       )}
 
       <header className="overflow-hidden rounded-3xl bg-gradient-to-br from-[#0B3B45] via-[#12505C] to-[#1C8C9E] p-5 shadow-lg shadow-[#0B3B45]/10 sm:p-6">
-        <div className="mb-5">
-          <p className="mb-1 text-[10px] font-bold uppercase tracking-[0.2em] text-white/65">
-            Electrical workspace
-          </p>
-          <h1 className="font-display text-2xl font-extrabold tracking-tight text-white sm:text-3xl">
-            {data?.businessDetails?.name || organization?.name || "Electrical Shop"}
-          </h1>
-          <p className="mt-1 text-sm text-white/75">
-            Cut-to-length cables, contractor quotes, serial warranty &amp; cashbook
-          </p>
+        <div className="mb-5 flex flex-wrap items-start justify-between gap-4">
+          <div>
+            <p className="mb-1 text-[10px] font-bold uppercase tracking-[0.2em] text-white/65">
+              Electrical workspace · {activeBranchId === MAIN_BRANCH_ID ? "Main location" : "Sub-branch"} · {userRole}
+            </p>
+            {branchAccessStatus === "offline" && !isOwner && (
+              <p className="mb-2 text-xs font-medium text-amber-100">
+                Offline · using your last synced branch access
+              </p>
+            )}
+            <h1 className="font-display text-2xl font-extrabold tracking-tight text-white sm:text-3xl">
+              {activeLocationName}
+            </h1>
+            <p className="mt-1 text-sm text-white/75">
+              Cut-to-length cables, contractor quotes, serial warranty & cashbook
+            </p>
+          </div>
+          {branchOptions.length > 1 && (
+            <label className="min-w-48 text-xs font-semibold text-white/80">
+              Active branch
+              <select
+                value={activeBranchId}
+                onChange={(event) => {
+                  const branchId = event.target.value;
+                  setSelectedBranchId(branchId);
+                  window.sessionStorage.setItem(branchSelectionKey, branchId);
+                }}
+                className="mt-1 block w-full rounded-lg border border-white/20 bg-[#0B3B45] px-3 py-2 text-sm text-white"
+              >
+                {branchOptions.map((branch) => (
+                  <option key={branch.id} value={branch.id}>{branch.name}</option>
+                ))}
+              </select>
+            </label>
+          )}
         </div>
 
         <div className="grid grid-cols-2 gap-2.5 sm:grid-cols-4">
           <div className="rounded-2xl border border-white/15 bg-white/10 px-3.5 py-3 backdrop-blur-sm">
-            <p className="text-[10px] font-semibold uppercase tracking-wide text-white/65">Today&apos;s Sales</p>
+            <p className="text-[10px] font-semibold uppercase tracking-wide text-white/65">Today's Sales</p>
             <p className="font-mono text-base font-extrabold text-white">
               {fmtGHS(kpis.todayRevenue)}
             </p>
           </div>
           {!isCashierOnly && (
             <div className="rounded-2xl border border-white/15 bg-white/10 px-3.5 py-3 backdrop-blur-sm">
-              <p className="text-[10px] font-semibold uppercase tracking-wide text-white/65">Today&apos;s Profit</p>
+              <p className="text-[10px] font-semibold uppercase tracking-wide text-white/65">Today's Profit</p>
               <p className="font-mono text-base font-extrabold text-white">
                 {fmtGHS(kpis.todayProfit)}
               </p>
@@ -410,9 +716,7 @@ export function ElectricalShopDashboard({
           </div>
           <div className="rounded-2xl border border-white/15 bg-white/10 px-3.5 py-3 backdrop-blur-sm">
             <p className="text-[10px] font-semibold uppercase tracking-wide text-white/65">Low Stock SKUs</p>
-            <p
-              className="font-mono text-base font-extrabold text-white"
-            >
+            <p className="font-mono text-base font-extrabold text-white">
               {kpis.lowStockCount + kpis.outOfStockCount}
             </p>
           </div>
@@ -450,9 +754,11 @@ export function ElectricalShopDashboard({
         <TabBoundary key="pos" tabName="Counter POS">
           <ElectricalPosTab
             products={products}
+            existingSales={sales}
             categories={electricalCategories}
             taxRatePercent={taxRatePercent}
             cashierName={userName}
+            branchId={activeBranchId}
             isMigrationLocked={isMigrationLocked}
             onCompleteSale={handleCompleteSale}
             onSaveQuote={handleSaveQuote}
@@ -461,7 +767,7 @@ export function ElectricalShopDashboard({
         </TabBoundary>
       )}
 
-      {currentTab === "inventory" && !isCashierOnly && (
+      {currentTab === "inventory" && canManageShop && (
         <TabBoundary key="inventory" tabName="Catalog & Reels">
           <ElectricalInventoryTab
             products={products}
@@ -472,6 +778,18 @@ export function ElectricalShopDashboard({
             isOwner={isOwner}
             onSaveProduct={handleSaveSingleProduct}
             onDeleteProduct={handleDeleteProduct}
+            onRestockProduct={handleRestockProduct}
+            showToast={showToast}
+          />
+        </TabBoundary>
+      )}
+
+      {currentTab === "stock" && canManageShop && (
+        <TabBoundary key="stock" tabName="Stock & Intake">
+          <ElectricalStockPage
+            products={products}
+            intake={intake}
+            isMigrationLocked={isMigrationLocked}
             onRestockProduct={handleRestockProduct}
             showToast={showToast}
           />
@@ -494,50 +812,66 @@ export function ElectricalShopDashboard({
             businessDetails={data?.businessDetails}
             userRole={userRole}
             userName={userName}
+            branchId={activeBranchId}
             isMigrationLocked={isMigrationLocked}
             activeView={currentTab}
             onViewChange={switchTab}
-            onSaveQuotes={(nextQuotes, action, detail) => {
-              if (!mutate) return;
+            onSaveQuotes={async (nextQuotes, action, detail) => {
+              if (!mutate) return false;
+              if (!(await persistBranchQuotes(nextQuotes))) return false;
               mutate(
                 (prev) => ({
                   ...prev,
-                  settings: { ...prev.settings, electricalQuotes: nextQuotes },
+                  settings: {
+                    ...prev.settings,
+                    electricalQuotes: [
+                      ...(prev.settings?.electricalQuotes || []).filter(
+                        (quote: ElectricalQuote) => (quote.branchId || MAIN_BRANCH_ID) !== activeBranchId,
+                      ),
+                      ...nextQuotes.map((quote) => ({ ...quote, branchId: activeBranchId })),
+                    ],
+                  },
                 }),
                 action,
                 detail,
               );
+              return true;
             }}
-            onConvertQuoteToSale={({ nextQuotes, nextProducts, sale }) => {
-              if (!mutate) return;
+            onConvertQuoteToSale={async ({ nextQuotes, nextProducts, sale }) => {
+              if (!mutate) return false;
+              if (!(await persistBranchQuotes(nextQuotes))) return false;
               mutate(
-                (prev) => ({
-                  ...prev,
-                  sales: [sale, ...(prev.sales || [])],
-                  settings: {
-                    ...prev.settings,
-                    electricalQuotes: nextQuotes,
-                    electricalProducts: nextProducts,
-                  },
-                }),
+                (prev) => {
+                  const withBranchProducts = saveBranchProducts(prev, activeBranchId, nextProducts);
+                  return {
+                    ...withBranchProducts,
+                    sales: [{ ...sale, branchId: sale.branchId || activeBranchId }, ...(prev.sales || [])],
+                    settings: {
+                      ...withBranchProducts.settings,
+                      electricalQuotes: [
+                        ...(withBranchProducts.settings?.electricalQuotes || []).filter(
+                          (quote: ElectricalQuote) => (quote.branchId || MAIN_BRANCH_ID) !== activeBranchId,
+                        ),
+                        ...nextQuotes.map((quote) => ({ ...quote, branchId: quote.branchId || activeBranchId })),
+                      ],
+                    },
+                  };
+                },
                 "Converted Proforma Quote to Sale",
                 `${sale.receiptNo} · ${fmtGHS(sale.totalAmount)}`,
               );
+              return true;
             }}
             onVoidSale={({ saleId, nextProducts, voidReason, voidedBy, voidedAt }) => {
               if (!mutate) return;
               mutate(
                 (prev) => ({
-                  ...prev,
+                  ...saveBranchProducts(prev, activeBranchId, nextProducts),
                   sales: (prev.sales || []).map((s: ElectricalSaleRecord) =>
                     s.id === saleId
                       ? { ...s, voided: true, voidReason, voidedBy, voidedAt }
                       : s,
                   ),
-                  settings: {
-                    ...prev.settings,
-                    electricalProducts: nextProducts,
-                  },
                 }),
                 "Voided Electrical Sale",
                 `${saleId} · ${voidReason}`,
@@ -548,7 +882,7 @@ export function ElectricalShopDashboard({
               mutate(
                 (prev) => ({
                   ...prev,
-                  debtPayments: [payment, ...(prev.debtPayments || [])],
+                  debtPayments: [{ ...payment, branchId: activeBranchId }, ...(prev.debtPayments || [])],
                 }),
                 "Recorded Credit Repayment",
                 `${payment.customerName} · ${fmtGHS(payment.amount)}`,
@@ -559,7 +893,7 @@ export function ElectricalShopDashboard({
               mutate(
                 (prev) => ({
                   ...prev,
-                  expenses: [expense, ...(prev.expenses || [])],
+                  expenses: [{ ...expense, branchId: activeBranchId }, ...(prev.expenses || [])],
                 }),
                 "Recorded Shop Expense",
                 `${expense.category} · ${fmtGHS(expense.amount)}`,
@@ -570,7 +904,7 @@ export function ElectricalShopDashboard({
               mutate(
                 (prev) => ({
                   ...prev,
-                  bankDeposits: [deposit, ...(prev.bankDeposits || [])],
+                  bankDeposits: [{ ...deposit, branchId: activeBranchId }, ...(prev.bankDeposits || [])],
                 }),
                 "Recorded Bank Deposit",
                 `${deposit.bankName} · ${fmtGHS(deposit.amount)}`,
@@ -582,7 +916,7 @@ export function ElectricalShopDashboard({
         </TabBoundary>
       )}
 
-      {currentTab === "settings" && !isCashierOnly && (
+      {currentTab === "settings" && canManageShop && (
         <TabBoundary key="settings" tabName="Shop & Tax Settings">
           <ElectricalSettingsTab
             businessDetails={data?.businessDetails}
@@ -619,6 +953,20 @@ export function ElectricalShopDashboard({
             }}
             showToast={showToast}
           />
+        </TabBoundary>
+      )}
+
+      {activeBranchId === MAIN_BRANCH_ID ? (
+        <TabBoundary key="main-branch-extensions" tabName="Main branch features">
+          <Suspense fallback={null}>
+            <ElectricalMainBranchExtensions branchId={MAIN_BRANCH_ID} />
+          </Suspense>
+        </TabBoundary>
+      ) : (
+        <TabBoundary key={`sub-branch-extensions:${activeBranchId}`} tabName="Sub-branch features">
+          <Suspense fallback={null}>
+            <ElectricalSubBranchExtensions branchId={activeBranchId} />
+          </Suspense>
         </TabBoundary>
       )}
 

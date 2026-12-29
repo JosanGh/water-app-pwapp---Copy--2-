@@ -4,9 +4,13 @@ import type { ElectricalCartItem, ElectricalProduct } from "./types.ts";
 import {
   calculateElectricalCartTotals,
   computeWarrantyExpiryISO,
+  createElectricalDocumentNumber,
   deductElectricalStock,
+  getElectricalCreditSaleBalances,
+  getElectricalProductsForBranch,
   normalizeBaseQty,
   restoreElectricalStock,
+  saveElectricalProductsForBranch,
   validateElectricalStock,
 } from "./engine.ts";
 
@@ -157,4 +161,83 @@ test("deductElectricalStock and restoreElectricalStock round-trip cleanly", () =
   const afterVoid = restoreElectricalStock(afterSale, lines);
   assert.equal(afterVoid.find((p) => p.id === "cable-1")?.stockQty, 150);
   assert.equal(afterVoid.find((p) => p.id === "inv-1")?.stockQty, 3);
+});
+
+test("electrical document references include a date and random unique suffix", () => {
+  const now = new Date("2026-12-28T12:30:00.000Z");
+  const numbers = new Set(
+    Array.from({ length: 100 }, () => createElectricalDocumentNumber("EL", now)),
+  );
+  assert.equal(numbers.size, 100);
+  assert.ok([...numbers].every((number) => /^EL-20261228-[A-Z0-9]{12}$/.test(number)));
+});
+
+test("electrical stock stays separated by branch while product details remain shared", () => {
+  const catalog = [{ ...sampleCable, stockQty: 150 }];
+  const eastProducts = getElectricalProductsForBranch(catalog, "east");
+  assert.equal(eastProducts[0].stockQty, 0);
+
+  const stockedEast = saveElectricalProductsForBranch(
+    catalog,
+    [{ ...eastProducts[0], stockQty: 80, sellingPrice: 13 }],
+    "east",
+  );
+  assert.equal(stockedEast[0].stockQty, 150);
+  assert.equal(getElectricalProductsForBranch(stockedEast, "main")[0].stockQty, 150);
+  assert.equal(getElectricalProductsForBranch(stockedEast, "east")[0].stockQty, 80);
+  assert.equal(getElectricalProductsForBranch(stockedEast, "east")[0].sellingPrice, 13);
+});
+
+test("credit repayments apply to one sale and old customer repayments allocate oldest first", () => {
+  const sales = [
+    {
+      id: "sale-new",
+      receiptNo: "EL-NEW",
+      date: "2026-12-02",
+      createdAt: "2026-12-02T09:00:00Z",
+      items: [],
+      subtotal: 100,
+      discount: 0,
+      taxRatePercent: 0,
+      taxAmount: 0,
+      totalAmount: 100,
+      costOfGoods: 60,
+      grossProfit: 40,
+      method: "Credit" as const,
+      cashAmount: 0,
+      momoAmount: 0,
+      balanceDue: 100,
+      customerName: "Northside Electrical",
+      cashierName: "Owner",
+    },
+    {
+      id: "sale-old",
+      receiptNo: "EL-OLD",
+      date: "2026-12-01",
+      createdAt: "2026-12-01T09:00:00Z",
+      items: [],
+      subtotal: 80,
+      discount: 0,
+      taxRatePercent: 0,
+      taxAmount: 0,
+      totalAmount: 80,
+      costOfGoods: 50,
+      grossProfit: 30,
+      method: "Credit" as const,
+      cashAmount: 0,
+      momoAmount: 0,
+      balanceDue: 80,
+      customerName: "Northside Electrical",
+      cashierName: "Owner",
+    },
+  ];
+  const balances = getElectricalCreditSaleBalances(sales, [
+    { id: "linked", date: "2026-12-03", ts: "2026-12-03T10:00:00Z", customerName: "Northside Electrical", amount: 20, method: "cash", receivedBy: "Owner", saleId: "sale-new" },
+    { id: "legacy", date: "2026-12-03", ts: "2026-12-03T10:01:00Z", customerName: "Northside Electrical", amount: 30, method: "cash", receivedBy: "Owner" },
+  ]);
+
+  assert.deepEqual(
+    balances.map(({ saleId, balance }) => [saleId, balance]),
+    [["sale-old", 50], ["sale-new", 80]],
+  );
 });

@@ -1,4 +1,4 @@
-import { memo, useMemo, useState, type FormEvent } from "react";
+import { memo, useEffect, useMemo, useRef, useState, type FormEvent, type KeyboardEvent } from "react";
 import {
   Edit3,
   Layers,
@@ -12,10 +12,12 @@ import { fmt, fmtGHS, todayISO, uid } from "../../../lib/helpers";
 import {
   getDrugSellableStock,
   getDrugTotalStock,
+  findPharmacyDrugByCode,
   roundMoney,
   roundQty,
 } from "../engine";
 import type { DrugScheduleClass, PharmacyDrug } from "../types";
+import { RecordListControls } from "../../common/RecordListControls";
 
 interface PharmacyInventoryViewProps {
   drugs: PharmacyDrug[];
@@ -41,6 +43,7 @@ const EMPTY_DRUG_FORM = {
   scheduleClass: "OTC" as DrugScheduleClass,
   sku: "",
   barcode: "",
+  packBarcode: "",
   baseUnit: "Tablet",
   packName: "Strip (10)",
   unitsPerPack: "10",
@@ -67,6 +70,9 @@ export const PharmacyInventoryView = memo(function PharmacyInventoryView({
   const [editingId, setEditingId] = useState("");
   const [confirmDeleteId, setConfirmDeleteId] = useState("");
   const [search, setSearch] = useState("");
+  const [catalogPage, setCatalogPage] = useState(1);
+  const [catalogNewestFirst, setCatalogNewestFirst] = useState(true);
+  const catalogPageSize = 12;
 
   // Batch intake form state
   const [batchDrugId, setBatchDrugId] = useState("");
@@ -76,6 +82,8 @@ export const PharmacyInventoryView = memo(function PharmacyInventoryView({
   const [batchQty, setBatchQty] = useState("");
   const [batchTotalCost, setBatchTotalCost] = useState("");
   const [supplier, setSupplier] = useState("");
+  const [batchCode, setBatchCode] = useState("");
+  const batchNumberRef = useRef<HTMLInputElement>(null);
 
   const today = todayISO();
 
@@ -83,6 +91,35 @@ export const PharmacyInventoryView = memo(function PharmacyInventoryView({
     () => drugs.find((d) => d.id === batchDrugId) || null,
     [drugs, batchDrugId],
   );
+
+  useEffect(() => {
+    if (batchDrugId) batchNumberRef.current?.focus();
+  }, [batchDrugId]);
+
+  const handleBatchCodeScan = (event: KeyboardEvent<HTMLInputElement>) => {
+    if (event.key !== "Enter") return;
+    event.preventDefault();
+    const code = batchCode.trim().toLowerCase();
+    if (!code) return;
+    const match = findPharmacyDrugByCode(drugs, code);
+    if (!match) {
+      setEditingId("");
+      setForm({
+        ...EMPTY_DRUG_FORM,
+        category: categories[0] || "Antibiotics & Anti-infectives",
+        barcode: batchCode.trim(),
+      });
+      showToast(
+        "New medicine form opened with the scanned code. Complete the medicine details, save, then enter the batch details.",
+        "ok",
+      );
+      return;
+    }
+    setBatchDrugId(match.drug.id);
+    setBatchMode(match.unitMode);
+    setBatchCode("");
+    batchNumberRef.current?.focus();
+  };
 
   const resetForm = () => {
     setForm({
@@ -103,6 +140,7 @@ export const PharmacyInventoryView = memo(function PharmacyInventoryView({
       scheduleClass: drug.scheduleClass,
       sku: drug.sku,
       barcode: drug.barcode || "",
+      packBarcode: drug.packBarcode || "",
       baseUnit: drug.baseUnit,
       packName: drug.packName || "",
       unitsPerPack: String(drug.unitsPerPack || 1),
@@ -143,6 +181,25 @@ export const PharmacyInventoryView = memo(function PharmacyInventoryView({
       return;
     }
 
+    const normalizedCodes = [form.sku, form.barcode, form.packBarcode]
+      .map((code) => code.trim().toLowerCase())
+      .filter(Boolean);
+    if (new Set(normalizedCodes).size !== normalizedCodes.length) {
+      showToast("SKU, unit barcode, and pack barcode must be different.", "warn");
+      return;
+    }
+    const duplicateCode = drugs.find((drug) => {
+      if (drug.id === editingId) return false;
+      const savedCodes = [drug.sku, drug.barcode, drug.packBarcode]
+        .map((code) => String(code || "").trim().toLowerCase())
+        .filter(Boolean);
+      return normalizedCodes.some((code) => savedCodes.includes(code));
+    });
+    if (duplicateCode) {
+      showToast(`A SKU or barcode is already assigned to ${duplicateCode.genericName}.`, "warn");
+      return;
+    }
+
     const existingDrug = editingId
       ? drugs.find((d) => d.id === editingId)
       : undefined;
@@ -151,6 +208,7 @@ export const PharmacyInventoryView = memo(function PharmacyInventoryView({
       id: editingId || uid(),
       sku: form.sku.trim() || `RX-${Date.now().toString().slice(-5)}`,
       barcode: form.barcode.trim() || undefined,
+      packBarcode: form.packBarcode.trim() || undefined,
       genericName: cleanGeneric,
       brandName: form.brandName.trim() || undefined,
       strength: form.strength.trim() || undefined,
@@ -183,6 +241,11 @@ export const PharmacyInventoryView = memo(function PharmacyInventoryView({
       editingId ? "Updated Medicine Profile" : "Added Medicine to Formulary",
       `${nextDrug.genericName} ${nextDrug.strength || ""} (${nextDrug.scheduleClass})`,
     );
+    if (!editingId && batchCode.trim()) {
+      setBatchDrugId(nextDrug.id);
+      setBatchMode("base");
+      setBatchCode("");
+    }
     showToast(editingId ? "Medicine updated." : "Medicine added to catalog.");
     resetForm();
   };
@@ -272,15 +335,29 @@ export const PharmacyInventoryView = memo(function PharmacyInventoryView({
 
   const filteredDrugs = useMemo(() => {
     const q = search.trim().toLowerCase();
-    return drugs.filter(
+    const matches = drugs.filter(
       (d) =>
         !q ||
         d.genericName.toLowerCase().includes(q) ||
         (d.brandName || "").toLowerCase().includes(q) ||
         d.sku.toLowerCase().includes(q) ||
+        (d.barcode || "").toLowerCase().includes(q) ||
+        (d.packBarcode || "").toLowerCase().includes(q) ||
         d.category.toLowerCase().includes(q),
     );
-  }, [drugs, search]);
+    return [...matches].sort((a, b) => {
+      const timestamp = (drug: PharmacyDrug) => {
+        const recordedAt = (drug as PharmacyDrug & { catalogRecordMetadata?: { recordUpdatedAt?: string } }).catalogRecordMetadata?.recordUpdatedAt;
+        const latestBatch = (drug.batches || []).reduce((latest, batch) => batch.receivedDate > latest ? batch.receivedDate : latest, "");
+        return new Date(recordedAt || latestBatch || 0).getTime() || 0;
+      };
+      const diff = timestamp(b) - timestamp(a);
+      return (catalogNewestFirst ? diff : -diff) || a.genericName.localeCompare(b.genericName);
+    });
+  }, [drugs, search, catalogNewestFirst]);
+  const catalogPageCount = Math.max(1, Math.ceil(filteredDrugs.length / catalogPageSize));
+  const visibleDrugs = filteredDrugs.slice((Math.min(catalogPage, catalogPageCount) - 1) * catalogPageSize, Math.min(catalogPage, catalogPageCount) * catalogPageSize);
+  useEffect(() => setCatalogPage(1), [search, catalogNewestFirst]);
 
   const inputCls =
     "w-full rounded-xl border border-[#C8DDD3] dark:border-[#27463B] bg-[#F6FBF8] dark:bg-[#0B1713] px-3 py-2 text-xs text-[#102A20] dark:text-emerald-50 focus:outline-none focus:ring-2 focus:ring-[#1B6B4A]";
@@ -425,7 +502,13 @@ export const PharmacyInventoryView = memo(function PharmacyInventoryView({
             <input
               value={form.barcode}
               onChange={(e) => setForm({ ...form, barcode: e.target.value })}
-              placeholder="Barcode (Optional)"
+              placeholder="Unit barcode (Optional)"
+              className={inputCls}
+            />
+            <input
+              value={form.packBarcode}
+              onChange={(e) => setForm({ ...form, packBarcode: e.target.value })}
+              placeholder="Pack / carton barcode (Optional)"
               className={inputCls}
             />
           </div>
@@ -481,6 +564,15 @@ export const PharmacyInventoryView = memo(function PharmacyInventoryView({
             </p>
           </div>
 
+          <input
+            value={batchCode}
+            onChange={(event) => setBatchCode(event.target.value)}
+            onKeyDown={handleBatchCodeScan}
+            placeholder="Scan unit / pack barcode or SKU, then press Enter"
+            className={inputCls}
+            aria-label="Scan barcode or SKU to select medicine batch"
+          />
+
           <select
             value={batchDrugId}
             onChange={(e) => {
@@ -500,6 +592,7 @@ export const PharmacyInventoryView = memo(function PharmacyInventoryView({
 
           <div className="grid grid-cols-2 gap-2.5">
             <input
+              ref={batchNumberRef}
               value={batchNumber}
               onChange={(e) => setBatchNumber(e.target.value)}
               placeholder="Batch / Lot Number *"
@@ -591,6 +684,15 @@ export const PharmacyInventoryView = memo(function PharmacyInventoryView({
           </div>
         </div>
 
+        <RecordListControls
+          total={filteredDrugs.length}
+          page={Math.min(catalogPage, catalogPageCount)}
+          pageSize={catalogPageSize}
+          onPageChange={setCatalogPage}
+          newestFirst={catalogNewestFirst}
+          onNewestFirstChange={setCatalogNewestFirst}
+        />
+
         <table className="w-full text-xs">
           <thead>
             <tr className="bg-[#EEF7F2] dark:bg-[#0B1713] text-left text-[#134E36] dark:text-emerald-200">
@@ -612,7 +714,7 @@ export const PharmacyInventoryView = memo(function PharmacyInventoryView({
                 </td>
               </tr>
             ) : (
-              filteredDrugs.map((drug) => {
+              visibleDrugs.map((drug) => {
                 const validQty = getDrugSellableStock(drug, today);
                 const totalQty = getDrugTotalStock(drug);
                 const expiredOrQuarantined = Math.max(0, totalQty - validQty);

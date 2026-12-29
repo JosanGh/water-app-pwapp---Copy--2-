@@ -5,6 +5,7 @@ import { PRODUCTS } from "../config/products";
 import { isRouteAllowedForRole } from "./school/engine.ts";
 import { TermsAndPolicy } from "./water-factory/TermsAndPolicy";
 import { WorkspaceSubscriptionSettings } from "./subscriptions/WorkspaceSubscriptionProvider";
+import { WorkspaceBranches } from "./WorkspaceBranches";
 
 // Keep workspace dashboards lazy-loaded. The browser loads a dashboard
 // only when its workspace/page is actually rendered.
@@ -228,6 +229,15 @@ export function WorkspaceRenderer({
             </div>
           }
         >
+          {activePage === "workspace:branches" && session.role === "owner" && (
+            <WorkspaceBranches
+              data={data}
+              mutate={mutate}
+              organization={organization}
+              showToast={showToast}
+            />
+          )}
+
           {activePage === "dashboard" &&
             hasPermission(session.role, "dashboard") && (
               <Dashboard
@@ -350,6 +360,7 @@ export function WorkspaceRenderer({
                 mutate={mutate}
                 session={session}
                 organization={organization}
+                branchId={organization.branchId || "main"}
                 syncStatus={syncStatus}
                 activeSection={activePage.replace("supermarket:", "")}
                 onSectionChange={(section) =>
@@ -367,6 +378,7 @@ export function WorkspaceRenderer({
                 mutate={mutate}
                 session={session}
                 organization={organization}
+                branchId={organization.branchId || "main"}
                 syncStatus={syncStatus}
                 activeSection={activePage.replace("pharmacy:", "")}
                 onSaveBusinessDetails={handleSaveBusinessDetails}

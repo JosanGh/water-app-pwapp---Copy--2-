@@ -3,6 +3,7 @@ import { ArrowUpDown, Banknote, Trash2, Wallet } from "lucide-react";
 import { fmtGHS, todayISO, uid } from "../../../lib/helpers";
 import { roundMoney } from "../engine";
 import type { SupermarketSale } from "../types";
+import { RecordListControls } from "../../common/RecordListControls";
 
 interface DebtPaymentEntry {
   id: string;
@@ -56,6 +57,8 @@ export const CashbookTab = memo(function CashbookTab({
   showToast,
 }: CashbookTabProps) {
   const [sortDesc, setSortDesc] = useState(true);
+  const [salesPage, setSalesPage] = useState(1);
+  const salesPageSize = 12;
   const [confirmVoidId, setConfirmVoidId] = useState("");
   const [repaySaleId, setRepaySaleId] = useState("");
   const [repayAmount, setRepayAmount] = useState("");
@@ -75,6 +78,8 @@ export const CashbookTab = memo(function CashbookTab({
     });
     return list;
   }, [sales, sortDesc]);
+  const salesPageCount = Math.max(1, Math.ceil(sortedSales.length / salesPageSize));
+  const visibleSales = sortedSales.slice((Math.min(salesPage, salesPageCount) - 1) * salesPageSize, Math.min(salesPage, salesPageCount) * salesPageSize);
 
   const openCreditSales = useMemo(() => {
     return sales
@@ -311,6 +316,15 @@ export const CashbookTab = memo(function CashbookTab({
           </button>
         </div>
 
+        <RecordListControls
+          total={sortedSales.length}
+          page={Math.min(salesPage, salesPageCount)}
+          pageSize={salesPageSize}
+          onPageChange={setSalesPage}
+          newestFirst={sortDesc}
+          onNewestFirstChange={setSortDesc}
+        />
+
         <table className="w-full text-xs">
           <thead>
             <tr className="bg-[#F7F8F5] dark:bg-[#0B1417] text-left">
@@ -330,7 +344,7 @@ export const CashbookTab = memo(function CashbookTab({
                 </td>
               </tr>
             ) : (
-              sortedSales.map((s) => (
+              visibleSales.map((s) => (
                 <tr key={s.id} className="border-t dark:border-[#24363D]">
                   <td className="p-2">
                     <p className="font-mono font-semibold">{s.receiptNo || s.id}</p>

@@ -21,6 +21,46 @@ export function roundQty(value: number): number {
   return Math.round((Number(value) || 0) * 1000) / 1000;
 }
 
+export function getSupermarketProductsForBranch(
+  catalog: SupermarketProduct[],
+  branchId: string,
+  mainBranchId = "main",
+): SupermarketProduct[] {
+  return catalog.map((product) => ({
+    ...product,
+    stockQty: product.stockByBranch
+      ? roundQty(Number(product.stockByBranch[branchId]) || 0)
+      : branchId === mainBranchId
+        ? roundQty(Number(product.stockQty) || 0)
+        : 0,
+  }));
+}
+
+export function saveSupermarketProductsForBranch(
+  catalog: SupermarketProduct[],
+  branchProducts: SupermarketProduct[],
+  branchId: string,
+  mainBranchId = "main",
+): SupermarketProduct[] {
+  const catalogById = new Map(catalog.map((product) => [product.id, product]));
+  const branchIds = new Set(branchProducts.map((product) => product.id));
+  const updated = branchProducts.map((product) => {
+    const existing = catalogById.get(product.id);
+    const stockByBranch = {
+      ...(existing?.stockByBranch || (existing ? { [mainBranchId]: existing.stockQty } : {})),
+      ...(product.stockByBranch || {}),
+      [branchId]: roundQty(Number(product.stockQty) || 0),
+    };
+    return {
+      ...existing,
+      ...product,
+      stockByBranch,
+      stockQty: roundQty(Number(stockByBranch[mainBranchId]) || 0),
+    };
+  });
+  return [...updated, ...catalog.filter((product) => !branchIds.has(product.id))];
+}
+
 export function getTaxRateForCategory(
   category: TaxCategory | undefined,
   config: TaxRatesConfig = DEFAULT_TAX_CONFIG,

@@ -17,6 +17,7 @@ import {
   getChurchWriteQueueStatus,
   getPersistedSessionUser,
   getOrganization,
+  getWorkspaceTerminationStatus,
   getSupabaseStatus,
   flushChurchWriteOutbox,
   isPlatformSubscriptionAdmin,
@@ -332,6 +333,12 @@ export default function App() {
       }
 
       if (!organizationHasSubscriptionAccess(memberOrganization)) {
+        if (navigator.onLine && memberOrganization.terminationStatus?.isTerminated) {
+          await Promise.allSettled([
+            clearTenantCache(memberOrganization.id),
+            clearOfflineAccess(user.id),
+          ]);
+        }
         setAuthUser(user);
         setOrganization(memberOrganization);
         setSession(null);
@@ -487,6 +494,74 @@ export default function App() {
       }
     };
   }, [organization, session, setAppData, setAppSyncStatus]);
+
+  useEffect(() => {
+    if (!session?.id || !authUser?.id || !organization?.id || !online) {
+      return undefined;
+    }
+
+    let active = true;
+    let inFlight = false;
+    const checkWorkspaceAccess = async () => {
+      if (!active || inFlight || !navigator.onLine) return;
+      inFlight = true;
+      try {
+        const terminationStatus = await getWorkspaceTerminationStatus(
+          organization.id,
+          organization.productId,
+        );
+        if (active && terminationStatus?.isTerminated) {
+          await Promise.allSettled([
+            clearTenantCache(organization.id),
+            clearOfflineAccess(authUser.id),
+          ]);
+          setOrganization((current) => current ? {
+            ...current,
+            terminationStatus,
+            subscriptionStatus: "expired",
+            productSubscription: {
+              ...(current.productSubscription || {}),
+              subscriptionStatus: "expired",
+            },
+            hasSubscriptionAccess: false,
+          } : current);
+          setSession(null);
+          setAppData(normalizeData(emptyData));
+          setAppSyncStatus("idle");
+          return;
+        }
+        const latest = await getOrganization(authUser.id, organization.productId, organization.id);
+        if (!active || !latest) return;
+        setOrganization(latest);
+        if (!organizationHasSubscriptionAccess(latest)) {
+          setSession(null);
+          setAppData(normalizeData(emptyData));
+          setAppSyncStatus("idle");
+        }
+      } catch (error) {
+        console.warn("Could not refresh workspace access status:", error);
+      } finally {
+        inFlight = false;
+      }
+    };
+
+    const intervalId = window.setInterval(checkWorkspaceAccess, 30_000);
+    window.addEventListener("focus", checkWorkspaceAccess);
+    checkWorkspaceAccess();
+    return () => {
+      active = false;
+      window.clearInterval(intervalId);
+      window.removeEventListener("focus", checkWorkspaceAccess);
+    };
+  }, [
+    authUser?.id,
+    online,
+    organization?.id,
+    organization?.productId,
+    session?.id,
+    setAppData,
+    setAppSyncStatus,
+  ]);
 
   const showToast = useCallback((msg, tone = "ok") => {
     if (toastTimerRef.current) {
@@ -726,6 +801,26 @@ export default function App() {
 
   useEffect(() => {
     if (!session || !organization) return;
+    if (page === "workspace:branches") {
+      if (session.role !== "owner" || organization.productId === PRODUCTS.church.id) {
+        const branchFallback =
+          organization.productId === PRODUCTS.school.id
+            ? "school:overview"
+            : organization.productId === PRODUCTS.supermarket.id
+              ? "supermarket:pos"
+              : organization.productId === PRODUCTS.pharmacy.id
+                ? "pharmacy:pos"
+                : organization.productId === PRODUCTS.electricalShop.id
+                  ? "electrical:pos"
+                  : getRoleMeta(session.role).defaultLandingPage;
+        handlePageChange(
+          organization.productId === PRODUCTS.church.id
+            ? "church:branches"
+            : branchFallback,
+        );
+      }
+      return;
+    }
     if (organization.productId === PRODUCTS.supermarket.id) {
       const role = String(session.role || "").toLowerCase();
       const allowedSupermarketPages = [
@@ -736,7 +831,7 @@ export default function App() {
         ...(role === "owner" || role === "manager" || role === "cashier"
           ? ["supermarket:cashbook"]
           : []),
-        ...(role === "owner" ? ["supermarket:settings", "audit"] : []),
+        ...(role === "owner" ? ["supermarket:warehouses", "supermarket:settings", "audit"] : []),
         ...(role === "owner" || role === "manager" || role === "cashier" || role === "driver"
           ? ["terms"]
           : []),
@@ -768,6 +863,7 @@ export default function App() {
     if (organization.productId === PRODUCTS.school?.id) {
       const allowedSchoolExtra = [
         ...(session.role === "owner" ? ["audit"] : []),
+        ...(session.role === "owner" ? ["workspace:branches"] : []),
         "terms",
       ];
       if (allowedSchoolExtra.includes(page)) return;
@@ -796,6 +892,7 @@ export default function App() {
         ...(role === "owner" || role === "manager"
           ? [
               "electrical:inventory",
+              "electrical:stock",
               "electrical:quotes",
               "electrical:sales",
               "electrical:cashbook",
@@ -1034,7 +1131,7 @@ const persistTenantData = useCallback(
   }, [loaded, online, organization, syncOrRefresh, syncStatus]);
 
   const mutate = useCallback(
-    (updater, auditAction, auditDetail) => {
+    (updater, auditAction, auditDetail, options = {}) => {
       const currentStatus = syncStatusRef.current;
       if (
         currentStatus === "migration_required" ||
@@ -1066,6 +1163,7 @@ const persistTenantData = useCallback(
             msg: auditDetail || "A workspace record was updated.",
             read: false,
             productId: organization.productId,
+            ...(options.branchId ? { branchId: options.branchId } : {}),
           }
         : null;
       const draftWithNotifications = notification
@@ -2198,6 +2296,7 @@ const persistTenantData = useCallback(
           !organization?.schoolLevelCategory
         }
         subscriptionStatus={organization?.subscriptionStatus || null}
+        terminationStatus={organization?.terminationStatus || null}
         graceUntil={subscriptionGraceUntil}
         offlineAccessAvailable={Boolean(offlineProfile) && !online}
         offlineRecoveryRequired={offlineRecoveryRequired}
@@ -2262,22 +2361,26 @@ const persistTenantData = useCallback(
     const isSupermarketSubPage =
       organization.productId === PRODUCTS.supermarket.id &&
       (page.startsWith("supermarket:") ||
+        (page === "workspace:branches" && session.role === "owner") ||
         page === "terms" ||
         (page === "audit" && session.role === "owner"));
     const isElectricalSubPage =
       organization.productId === PRODUCTS.electricalShop.id &&
       (page.startsWith("electrical:") ||
+        (page === "workspace:branches" && session.role === "owner") ||
         page === PRODUCTS.electricalShop.id ||
         page === "terms" ||
         (page === "audit" && session.role === "owner"));
     const isPharmacySubPage =
       organization.productId === PRODUCTS.pharmacy.id &&
       (page.startsWith("pharmacy:") ||
+        (page === "workspace:branches" && session.role === "owner") ||
         page === "terms" ||
         (page === "audit" && session.role === "owner"));
     const isSchoolSubPage =
       organization.productId === PRODUCTS.school?.id &&
       (page.startsWith("school:") ||
+        (page === "workspace:branches" && session.role === "owner") ||
         page === "terms" ||
         (page === "audit" && session.role === "owner"));
     const isChurchSubPage =
@@ -2306,6 +2409,8 @@ const persistTenantData = useCallback(
             ? resolveGuardedChurchRoute(page, churchRoleContext)
             : resolveGuardedChurchRoute(page, churchRoleContext)
           : isCurrentProductPage
+            ? page
+          : page === "workspace:branches" && session.role === "owner"
             ? page
             : hasPermission(session.role, page)
               ? page

@@ -1,8 +1,9 @@
-import { Component, useMemo, useState, type ReactNode } from "react";
+import { Component, Suspense, lazy, useEffect, useMemo, useState, type ReactNode } from "react";
 import {
   AlertTriangle,
   HeartPulse,
   ShieldAlert,
+  MapPin,
 } from "lucide-react";
 import { fmtGHS, todayISO, uid } from "../../lib/helpers";
 import { DEFAULT_EXPENSE_CATEGORIES } from "../../lib/storage";
@@ -16,8 +17,10 @@ import type {
 } from "./types";
 import {
   deductPharmacyBatches,
+  getPharmacyDrugsForBranch,
   getDrugSellableStock,
   getExpiryAlerts,
+  savePharmacyDrugsForBranch,
 } from "./engine";
 import { PharmacyPosView } from "./pos/PharmacyPosView";
 import { PharmacyInventoryView } from "./inventory/PharmacyInventoryView";
@@ -25,6 +28,7 @@ import { PharmacyClinicalView } from "./clinical/PharmacyClinicalView";
 import { PharmacyCashbookView } from "./cashbook/PharmacyCashbookView";
 import { PharmacySettingsView } from "./settings/PharmacySettingsView";
 import { PharmacyReceiptModal } from "./receipts/PharmacyReceiptModal";
+import { supabase } from "../../lib/supabaseClient";
 
 const DEFAULT_PHARMACY_CATEGORIES = [
   "Antibiotics & Anti-infectives",
@@ -38,6 +42,9 @@ const DEFAULT_PHARMACY_CATEGORIES = [
   "Topical & Dermatological",
   "First Aid & Medical Supplies",
 ];
+
+const MainBranchExtensions = lazy(() => import("./branches/main/MainBranchExtensions"));
+const SubBranchExtensions = lazy(() => import("./branches/sub-branch/SubBranchExtensions"));
 
 class SectionBoundary extends Component<
   { sectionName: string; children: ReactNode },
@@ -87,6 +94,7 @@ export interface PharmacyDashboardProps {
   ) => void;
   session?: { name?: string; role?: string; id?: string };
   organization?: { id?: string; name?: string; role?: string } | null;
+  branchId?: string;
   syncStatus?: string;
   activeSection?: PharmacyTabId;
   onSaveBusinessDetails?: (details: {
@@ -126,6 +134,7 @@ export function PharmacyDashboard({
   mutate,
   session = { name: "Dispenser", role: "cashier" },
   organization = null,
+  branchId = "main",
   syncStatus = "idle",
   activeSection = "pos",
   onSaveBusinessDetails,
@@ -133,8 +142,39 @@ export function PharmacyDashboard({
 }: PharmacyDashboardProps) {
   const userRole = String(session?.role || "cashier").toLowerCase();
   const userName = session?.name || "Dispenser";
-  const isCashierOnly = userRole === "cashier";
-  const isOwner = userRole === "owner";
+  const [activeBranchId, setActiveBranchId] = useState(branchId || "main");
+  const [branchAccess, setBranchAccess] = useState<Array<{ branch_id: string; branch_name: string; branch_role: string }> | null>(null);
+  const [branchAccessError, setBranchAccessError] = useState("");
+  const canAccessBranch = branchAccess !== null && branchAccess.length > 0;
+  const activeBranchRole = branchAccess?.find((branch) => branch.branch_id === activeBranchId)?.branch_role || userRole;
+  const isCashierOnly = activeBranchRole === "cashier";
+  const isOwner = activeBranchRole === "owner";
+
+  useEffect(() => {
+    let active = true;
+    if (!organization?.id || !supabase) {
+      setBranchAccess([{ branch_id: "main", branch_name: organization?.name || "Main location", branch_role: userRole }]);
+      setActiveBranchId("main");
+      return () => { active = false; };
+    }
+    setBranchAccess(null);
+    setBranchAccessError("");
+    void (async () => {
+      try {
+        const { data: result, error } = await supabase.rpc("get_my_pharmacy_branch_access", { p_organization_id: organization.id });
+        if (!active) return;
+        if (error) throw error;
+        const rows = Array.isArray(result) ? result : [];
+        setBranchAccess(rows);
+        setActiveBranchId((current) => rows.some((row) => row.branch_id === current) ? current : rows[0]?.branch_id || "");
+      } catch (error: unknown) {
+        if (!active) return;
+        setBranchAccess([]);
+        setBranchAccessError(error instanceof Error ? error.message : "Could not verify pharmacy branch access.");
+      }
+    })();
+    return () => { active = false; };
+  }, [organization?.id, organization?.name, userRole]);
 
   const currentSection: PharmacyTabId = isCashierOnly
     ? activeSection === "cashbook"
@@ -147,12 +187,16 @@ export function PharmacyDashboard({
   const isMigrationLocked =
     syncStatus === "migration_required" || syncStatus === "legacy_conflict";
 
-  const drugs: PharmacyDrug[] = useMemo(
+  const catalogDrugs: PharmacyDrug[] = useMemo(
     () =>
       Array.isArray(data?.settings?.pharmacyDrugs)
         ? data.settings.pharmacyDrugs
         : [],
     [data?.settings?.pharmacyDrugs],
+  );
+  const drugs = useMemo(
+    () => getPharmacyDrugsForBranch(catalogDrugs, activeBranchId),
+    [catalogDrugs, activeBranchId],
   );
   const categories: string[] = useMemo(
     () =>
@@ -163,20 +207,20 @@ export function PharmacyDashboard({
     [data?.settings?.pharmacyCategories],
   );
   const sales: PharmacySaleRecord[] = useMemo(
-    () => (Array.isArray(data?.sales) ? data.sales : []),
-    [data?.sales],
+    () => (Array.isArray(data?.sales) ? data.sales.filter((row: PharmacySaleRecord) => (row.branchId || "main") === activeBranchId) : []),
+    [data?.sales, activeBranchId],
   );
   const debtPayments: PharmacyDebtPayment[] = useMemo(
-    () => (Array.isArray(data?.debtPayments) ? data.debtPayments : []),
-    [data?.debtPayments],
+    () => (Array.isArray(data?.debtPayments) ? data.debtPayments.filter((row: PharmacyDebtPayment) => (row.branchId || "main") === activeBranchId) : []),
+    [data?.debtPayments, activeBranchId],
   );
   const expenses: PharmacyExpense[] = useMemo(
-    () => (Array.isArray(data?.expenses) ? data.expenses : []),
-    [data?.expenses],
+    () => (Array.isArray(data?.expenses) ? data.expenses.filter((row: PharmacyExpense) => (row.branchId || "main") === activeBranchId) : []),
+    [data?.expenses, activeBranchId],
   );
   const bankDeposits: PharmacyBankDeposit[] = useMemo(
-    () => (Array.isArray(data?.bankDeposits) ? data.bankDeposits : []),
-    [data?.bankDeposits],
+    () => (Array.isArray(data?.bankDeposits) ? data.bankDeposits.filter((row: PharmacyBankDeposit) => (row.branchId || "main") === activeBranchId) : []),
+    [data?.bankDeposits, activeBranchId],
   );
   const expenseCategories: string[] = useMemo(
     () =>
@@ -230,11 +274,16 @@ export function PharmacyDashboard({
       showToast("Workspace sync is not connected in App.jsx.", "warn");
       return;
     }
-    const nextDrugs = deductPharmacyBatches(drugs, sale.items);
+    const branchSale = { ...sale, branchId: activeBranchId };
+    const nextDrugs = savePharmacyDrugsForBranch(
+      (data.settings?.pharmacyDrugs || []) as PharmacyDrug[],
+      deductPharmacyBatches(drugs, sale.items),
+      activeBranchId,
+    );
     mutate(
       (prev) => ({
         ...prev,
-        sales: [sale, ...(prev.sales || [])],
+        sales: [branchSale, ...(prev.sales || [])],
         settings: {
           ...prev.settings,
           pharmacyDrugs: nextDrugs,
@@ -243,7 +292,7 @@ export function PharmacyDashboard({
       "Dispensed Pharmacy Sale",
       `${sale.receiptNo} · ${fmtGHS(sale.totalAmount)}`,
     );
-    setReceiptSale(sale);
+    setReceiptSale(branchSale);
   };
 
   const handleSaveDrugs = (
@@ -257,11 +306,13 @@ export function PharmacyDashboard({
       (prev) => ({
         ...prev,
         intake: intakeEntry
-          ? [{ id: uid(), ...intakeEntry }, ...(prev.intake || [])]
+          ? [{ id: uid(), branchId: activeBranchId, ...intakeEntry }, ...(prev.intake || [])]
           : prev.intake || [],
         settings: {
           ...prev.settings,
-          pharmacyDrugs: nextDrugs,
+          pharmacyDrugs: savePharmacyDrugsForBranch(
+            (prev.settings?.pharmacyDrugs || []) as PharmacyDrug[], nextDrugs, activeBranchId,
+          ),
         },
       }),
       auditTitle,
@@ -306,6 +357,20 @@ export function PharmacyDashboard({
                 {meta.subtitle}
               </p>
             </div>
+            {branchAccess?.length ? (
+              <label className="inline-flex items-center gap-2 rounded-xl border border-white/20 bg-white/10 px-3 py-2 text-xs font-semibold">
+                <MapPin size={14} />
+                <span className="sr-only">Active pharmacy branch</span>
+                <select
+                  value={activeBranchId}
+                  onChange={(event) => setActiveBranchId(event.target.value)}
+                  className="max-w-48 bg-transparent text-white outline-none [&>option]:text-slate-900"
+                  aria-label="Active pharmacy branch"
+                >
+                  {branchAccess.map((branch) => <option key={branch.branch_id} value={branch.branch_id}>{branch.branch_name || branch.branch_id}</option>)}
+                </select>
+              </label>
+            ) : null}
           </div>
 
           <div className="grid w-full grid-cols-2 gap-2.5 sm:grid-cols-4 lg:w-auto">
@@ -359,8 +424,11 @@ export function PharmacyDashboard({
         </div>
       </header>
 
+      {branchAccessError && <div role="alert" className="rounded-xl border border-rose-300 bg-rose-50 p-3 text-sm text-rose-800">Branch access could not be verified: {branchAccessError}</div>}
+      {branchAccess?.length === 0 && organization?.id ? <div role="alert" className="rounded-xl border border-amber-300 bg-amber-50 p-4 text-sm text-amber-900">No pharmacy branch is assigned to this account. Ask the pharmacy owner to assign a branch role.</div> : null}
+
       {/* Single Active Section Mounted in Isolated Error Boundary */}
-      {currentSection === "pos" && (
+      {canAccessBranch && currentSection === "pos" && (
         <SectionBoundary key="pos" sectionName="Dispensary & POS">
           <PharmacyPosView
             drugs={drugs}
@@ -374,7 +442,7 @@ export function PharmacyDashboard({
         </SectionBoundary>
       )}
 
-      {currentSection === "inventory" && !isCashierOnly && (
+      {canAccessBranch && currentSection === "inventory" && !isCashierOnly && (
         <SectionBoundary key="inventory" sectionName="Drugs & Batches">
           <PharmacyInventoryView
             drugs={drugs}
@@ -388,7 +456,7 @@ export function PharmacyDashboard({
         </SectionBoundary>
       )}
 
-      {currentSection === "clinical" && !isCashierOnly && (
+      {canAccessBranch && currentSection === "clinical" && !isCashierOnly && (
         <SectionBoundary key="clinical" sectionName="Expiry & Rx Register">
           <PharmacyClinicalView
             drugs={drugs}
@@ -401,7 +469,7 @@ export function PharmacyDashboard({
         </SectionBoundary>
       )}
 
-      {currentSection === "cashbook" && (
+      {canAccessBranch && currentSection === "cashbook" && (
         <SectionBoundary key="cashbook" sectionName="Sales & Cashbook">
           <PharmacyCashbookView
             drugs={drugs}
@@ -410,7 +478,7 @@ export function PharmacyDashboard({
             expenses={expenses}
             bankDeposits={bankDeposits}
             expenseCategories={expenseCategories}
-            userRole={userRole}
+            userRole={activeBranchRole}
             userName={userName}
             isMigrationLocked={isMigrationLocked}
             onVoidSale={({ saleId, nextDrugs, voidReason, voidedBy, voidedAt }) => {
@@ -423,7 +491,7 @@ export function PharmacyDashboard({
                       ? { ...s, voided: true, voidReason, voidedBy, voidedAt }
                       : s,
                   ),
-                  settings: { ...prev.settings, pharmacyDrugs: nextDrugs },
+                  settings: { ...prev.settings, pharmacyDrugs: savePharmacyDrugsForBranch((prev.settings?.pharmacyDrugs || []) as PharmacyDrug[], nextDrugs, activeBranchId) },
                 }),
                 "Voided Pharmacy Sale",
                 `${saleId} · ${voidReason}`,
@@ -434,7 +502,7 @@ export function PharmacyDashboard({
               mutate(
                 (prev) => ({
                   ...prev,
-                  debtPayments: [payment, ...(prev.debtPayments || [])],
+                  debtPayments: [{ ...payment, branchId: activeBranchId }, ...(prev.debtPayments || [])],
                 }),
                 "Recorded Pharmacy Credit Payment",
                 `${payment.customerName} · ${fmtGHS(payment.amount)}`,
@@ -445,7 +513,7 @@ export function PharmacyDashboard({
               mutate(
                 (prev) => ({
                   ...prev,
-                  expenses: [expense, ...(prev.expenses || [])],
+                  expenses: [{ ...expense, branchId: activeBranchId }, ...(prev.expenses || [])],
                 }),
                 "Recorded Pharmacy Expense",
                 `${expense.category} · ${fmtGHS(expense.amount)}`,
@@ -456,7 +524,7 @@ export function PharmacyDashboard({
               mutate(
                 (prev) => ({
                   ...prev,
-                  bankDeposits: [deposit, ...(prev.bankDeposits || [])],
+                  bankDeposits: [{ ...deposit, branchId: activeBranchId }, ...(prev.bankDeposits || [])],
                 }),
                 "Recorded Pharmacy Bank Deposit",
                 `${deposit.bankName} · ${fmtGHS(deposit.amount)}`,
@@ -468,7 +536,7 @@ export function PharmacyDashboard({
         </SectionBoundary>
       )}
 
-      {currentSection === "settings" && !isCashierOnly && (
+      {canAccessBranch && currentSection === "settings" && !isCashierOnly && (
         <SectionBoundary key="settings" sectionName="Pharmacy Settings">
           <PharmacySettingsView
             businessDetails={data?.businessDetails}
@@ -510,6 +578,16 @@ export function PharmacyDashboard({
             }}
             showToast={showToast}
           />
+        </SectionBoundary>
+      )}
+
+      {activeBranchId === "main" ? (
+        <SectionBoundary sectionName="Pharmacy Main features">
+          <Suspense fallback={null}><MainBranchExtensions branchId={activeBranchId} /></Suspense>
+        </SectionBoundary>
+      ) : (
+        <SectionBoundary sectionName="Pharmacy sub-branch features">
+          <Suspense fallback={null}><SubBranchExtensions branchId={activeBranchId} /></Suspense>
         </SectionBoundary>
       )}
 

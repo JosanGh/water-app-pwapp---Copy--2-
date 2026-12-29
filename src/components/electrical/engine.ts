@@ -1,9 +1,128 @@
 import type {
   ElectricalCartItem,
+  ElectricalDebtPayment,
   ElectricalProduct,
   ElectricalSale,
   ElectricalSaleItem,
 } from "./types";
+
+function electricalRandomId(): string {
+  if (typeof crypto !== "undefined" && typeof crypto.randomUUID === "function") {
+    return crypto.randomUUID();
+  }
+  if (typeof crypto !== "undefined" && typeof crypto.getRandomValues === "function") {
+    const bytes = new Uint8Array(16);
+    crypto.getRandomValues(bytes);
+    return Array.from(bytes, (byte) => byte.toString(16).padStart(2, "0")).join("");
+  }
+  return `${Date.now().toString(36)}-${Math.random().toString(36).slice(2)}`;
+}
+
+export function createElectricalDocumentNumber(prefix: "EL" | "QT", now = new Date()): string {
+  const date = now.toISOString().slice(0, 10).replaceAll("-", "");
+  const suffix = electricalRandomId().replace(/[^a-z0-9]/gi, "").slice(0, 12).toUpperCase();
+  return `${prefix}-${date}-${suffix}`;
+}
+
+export interface ElectricalCreditSaleBalance {
+  saleId: string;
+  receiptNo: string;
+  customerName: string;
+  creditAmount: number;
+  paidAmount: number;
+  balance: number;
+  date: string;
+}
+
+export function getElectricalCreditSaleBalances(
+  sales: ElectricalSale[],
+  payments: ElectricalDebtPayment[],
+): ElectricalCreditSaleBalance[] {
+  const balances = sales
+    .filter((sale) => !sale.voided)
+    .map((sale) => {
+      const amount = Number(
+        sale.creditAmount ??
+          (sale.method === "Credit" ? sale.totalAmount : sale.balanceDue),
+      ) || 0;
+      const paid = payments
+        .filter((payment) => payment.saleId === sale.id)
+        .reduce((sum, payment) => sum + (Number(payment.amount) || 0), 0);
+      return {
+        saleId: sale.id,
+        receiptNo: sale.receiptNo,
+        customerName: sale.customerName || sale.contractorName || "Customer",
+        creditAmount: roundMoney(Math.max(0, amount)),
+        paidAmount: roundMoney(Math.max(0, paid)),
+        balance: roundMoney(Math.max(0, amount - paid)),
+        date: sale.date,
+      };
+    })
+    .filter((sale) => sale.creditAmount > 0)
+    .sort((a, b) => Date.parse(a.date) - Date.parse(b.date));
+
+  // Older repayments were recorded against a customer name. Allocate those
+  // payments oldest invoice first so historical balances remain usable.
+  const legacyPaidByCustomer = new Map<string, number>();
+  for (const payment of payments) {
+    if (payment.saleId) continue;
+    const key = payment.customerName.trim().toLocaleLowerCase();
+    if (!key) continue;
+    legacyPaidByCustomer.set(
+      key,
+      roundMoney((legacyPaidByCustomer.get(key) || 0) + (Number(payment.amount) || 0)),
+    );
+  }
+
+  for (const balance of balances) {
+    const key = balance.customerName.trim().toLocaleLowerCase();
+    const legacyPaid = legacyPaidByCustomer.get(key) || 0;
+    const applied = Math.min(balance.balance, legacyPaid);
+    balance.paidAmount = roundMoney(balance.paidAmount + applied);
+    balance.balance = roundMoney(balance.balance - applied);
+    legacyPaidByCustomer.set(key, roundMoney(legacyPaid - applied));
+  }
+
+  return balances;
+}
+
+export function getElectricalProductsForBranch(
+  catalog: ElectricalProduct[],
+  branchId: string,
+  mainBranchId = "main",
+): ElectricalProduct[] {
+  return catalog.map((product) => ({
+    ...product,
+    stockQty: product.stockByBranch
+      ? roundQty(Number(product.stockByBranch[branchId]) || 0)
+      : branchId === mainBranchId
+        ? roundQty(Number(product.stockQty) || 0)
+        : 0,
+  }));
+}
+
+export function saveElectricalProductsForBranch(
+  catalog: ElectricalProduct[],
+  branchProducts: ElectricalProduct[],
+  branchId: string,
+  mainBranchId = "main",
+): ElectricalProduct[] {
+  const catalogById = new Map(catalog.map((product) => [product.id, product]));
+  return branchProducts.map((product) => {
+    const existing = catalogById.get(product.id);
+    const stockByBranch = {
+      ...(existing?.stockByBranch || (existing ? { [mainBranchId]: existing.stockQty } : {})),
+      ...(product.stockByBranch || {}),
+      [branchId]: roundQty(Number(product.stockQty) || 0),
+    };
+    return {
+      ...existing,
+      ...product,
+      stockByBranch,
+      stockQty: roundQty(Number(stockByBranch[mainBranchId]) || 0),
+    };
+  });
+}
 
 export const roundMoney = (val: number): number =>
   Math.round((Number(val) || 0) * 100) / 100;

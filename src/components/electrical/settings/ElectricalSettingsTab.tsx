@@ -53,6 +53,7 @@ export function ElectricalSettingsTab({
   showToast,
 }: Props) {
   const isOwner = userRole === "owner";
+  const settingsDisabled = !isOwner || isMigrationLocked;
 
   const [bizName, setBizName] = useState(businessDetails?.name || organization?.name || "");
   const [bizPhone, setBizPhone] = useState(businessDetails?.phone || "");
@@ -94,6 +95,10 @@ export function ElectricalSettingsTab({
 
   const handleSaveStore = async (e: FormEvent) => {
     e.preventDefault();
+    if (!isOwner) {
+      showToast("Only the Business Owner can update store details.", "warn");
+      return;
+    }
     if (isMigrationLocked) {
       showToast("Company records are locked until legacy migration completes.", "warn");
       return;
@@ -126,6 +131,10 @@ export function ElectricalSettingsTab({
 
   const handleSaveTaxAndReceipt = (e: FormEvent) => {
     e.preventDefault();
+    if (!isOwner) {
+      showToast("Only the Business Owner can update tax and receipt terms.", "warn");
+      return;
+    }
     if (isMigrationLocked) {
       showToast("Company records are locked until legacy migration completes.", "warn");
       return;
@@ -142,13 +151,17 @@ export function ElectricalSettingsTab({
         electricalReceiptFooter: footerInput.trim(),
       },
       "Updated Electrical Tax & Receipt Settings",
-      `Tax: ${parsedTax}%`,
+      `Tax: ${parsedTax.toFixed(2)}%`,
     );
     showToast("Tax and warranty receipt preferences saved.");
   };
 
   const handleAddElecCategory = (e: FormEvent) => {
     e.preventDefault();
+    if (!isOwner) {
+      showToast("Only the Business Owner can manage categories.", "warn");
+      return;
+    }
     if (isMigrationLocked) {
       showToast("Company records are locked until legacy migration completes.", "warn");
       return;
@@ -169,7 +182,12 @@ export function ElectricalSettingsTab({
   };
 
   const handleRemoveElecCategory = (cat: string) => {
-    if (isMigrationLocked) return;
+    if (!isOwner || isMigrationLocked) return;
+    if (electricalCategories.length <= 1) {
+      showToast("Keep at least one electrical category.", "warn");
+      setConfirmRemoveElecCat("");
+      return;
+    }
     onSaveElectricalSettings(
       { electricalCategories: electricalCategories.filter((c) => c !== cat) },
       "Removed Electrical Category",
@@ -181,6 +199,10 @@ export function ElectricalSettingsTab({
 
   const handleAddExpCategory = (e: FormEvent) => {
     e.preventDefault();
+    if (!isOwner) {
+      showToast("Only the Business Owner can manage categories.", "warn");
+      return;
+    }
     if (isMigrationLocked) {
       showToast("Company records are locked until legacy migration completes.", "warn");
       return;
@@ -201,7 +223,12 @@ export function ElectricalSettingsTab({
   };
 
   const handleRemoveExpCategory = (cat: string) => {
-    if (isMigrationLocked) return;
+    if (!isOwner || isMigrationLocked) return;
+    if (expenseCategories.length <= 1) {
+      showToast("Keep at least one expense category.", "warn");
+      setConfirmRemoveExpCat("");
+      return;
+    }
     onSaveElectricalSettings(
       { expenseCategories: expenseCategories.filter((c) => c !== cat) },
       "Removed Expense Category",
@@ -215,6 +242,10 @@ export function ElectricalSettingsTab({
     e.preventDefault();
     if (!isOwner) {
       showToast("Only the Business Owner can invite team members.", "warn");
+      return;
+    }
+    if (isMigrationLocked) {
+      showToast("Company records are locked until legacy migration completes.", "warn");
       return;
     }
     if (!organization?.id) {
@@ -256,6 +287,12 @@ export function ElectricalSettingsTab({
 
   return (
     <div className="space-y-5">
+      {!isOwner && (
+        <div className="rounded-xl border border-amber-200 bg-amber-50 px-4 py-2.5 text-xs font-medium text-amber-800 dark:border-amber-900/50 dark:bg-amber-950/30 dark:text-amber-200">
+          View-only mode. Only the Business Owner can modify store, tax, or category settings.
+        </div>
+      )}
+
       <div className="grid md:grid-cols-2 gap-4">
         {/* Store & GRA Details */}
         <form
@@ -265,7 +302,7 @@ export function ElectricalSettingsTab({
           <div className="flex items-center gap-2 border-b border-[#DDE3DA] dark:border-[#24363D] pb-2">
             <Building size={18} className="text-[#0B3B45] dark:text-[#EAF3F1]" />
             <p className="font-bold text-[#0B3B45] dark:text-[#EAF3F1]">
-              Store Identity &amp; GRA TIN
+              Store Identity & GRA TIN
             </p>
           </div>
           <div>
@@ -274,6 +311,7 @@ export function ElectricalSettingsTab({
               type="text"
               value={bizName}
               onChange={(e) => setBizName(e.target.value)}
+              disabled={settingsDisabled}
               className="inp w-full mt-1"
               required
             />
@@ -285,6 +323,7 @@ export function ElectricalSettingsTab({
                 type="text"
                 value={bizPhone}
                 onChange={(e) => setBizPhone(e.target.value)}
+                disabled={settingsDisabled}
                 className="inp w-full mt-1"
                 placeholder="024 XXX XXXX"
               />
@@ -295,6 +334,7 @@ export function ElectricalSettingsTab({
                 type="text"
                 value={bizTin}
                 onChange={(e) => setBizTin(e.target.value)}
+                disabled={settingsDisabled}
                 className="inp w-full mt-1"
                 placeholder="C00XXXXXXXX"
               />
@@ -306,11 +346,16 @@ export function ElectricalSettingsTab({
               type="text"
               value={bizAddress}
               onChange={(e) => setBizAddress(e.target.value)}
+              disabled={settingsDisabled}
               className="inp w-full mt-1"
               placeholder="Opera Square, Accra"
             />
           </div>
-          <button type="submit" disabled={bizBusy} className="btn-primary px-4 py-2 text-xs">
+          <button
+            type="submit"
+            disabled={bizBusy || settingsDisabled}
+            className="btn-primary px-4 py-2 text-xs disabled:opacity-50"
+          >
             {bizBusy ? "Saving..." : "Save Store Details"}
           </button>
         </form>
@@ -323,7 +368,7 @@ export function ElectricalSettingsTab({
           <div className="flex items-center gap-2 border-b border-[#DDE3DA] dark:border-[#24363D] pb-2">
             <Settings2 size={18} className="text-[#0B3B45] dark:text-[#EAF3F1]" />
             <p className="font-bold text-[#0B3B45] dark:text-[#EAF3F1]">
-              Tax &amp; Warranty Receipt Terms
+              Tax & Warranty Receipt Terms
             </p>
           </div>
           <div>
@@ -332,28 +377,34 @@ export function ElectricalSettingsTab({
             </label>
             <input
               type="number"
-              step="0.1"
+              step="0.01"
               min="0"
               max="30"
               value={taxInput}
               onChange={(e) => setTaxInput(e.target.value)}
+              disabled={settingsDisabled}
               className="inp w-full mt-1"
             />
           </div>
           <div>
             <label className="text-xs font-semibold text-[#5B6B68]">
-              Receipt &amp; Warranty Policy Footer
+              Receipt & Warranty Policy Footer
             </label>
             <textarea
               rows={3}
               value={footerInput}
               onChange={(e) => setFooterInput(e.target.value)}
+              disabled={settingsDisabled}
               className="inp w-full mt-1"
               placeholder="Cut cables are non-returnable. Warranty valid only with serial number and receipt."
             />
           </div>
-          <button type="submit" className="btn-primary px-4 py-2 text-xs">
-            Save Tax &amp; Receipt Terms
+          <button
+            type="submit"
+            disabled={settingsDisabled}
+            className="btn-primary px-4 py-2 text-xs disabled:opacity-50"
+          >
+            Save Tax & Receipt Terms
           </button>
         </form>
       </div>
@@ -369,10 +420,15 @@ export function ElectricalSettingsTab({
               type="text"
               value={newElecCat}
               onChange={(e) => setNewElecCat(e.target.value)}
+              disabled={settingsDisabled}
               placeholder="New category (e.g., Solar & Inverters)"
               className="inp flex-1"
             />
-            <button type="submit" className="btn-primary px-3 py-2 text-xs flex items-center gap-1">
+            <button
+              type="submit"
+              disabled={settingsDisabled}
+              className="btn-primary px-3 py-2 text-xs flex items-center gap-1 disabled:opacity-50"
+            >
               <Plus size={14} /> Add
             </button>
           </form>
@@ -383,33 +439,37 @@ export function ElectricalSettingsTab({
                 className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg bg-[#F7F8F5] dark:bg-[#0B1417] border border-[#DDE3DA] dark:border-[#24363D] text-xs"
               >
                 {cat}
-                {confirmRemoveElecCat === cat ? (
-                  <>
+                {isOwner &&
+                  electricalCategories.length > 1 &&
+                  (confirmRemoveElecCat === cat ? (
+                    <>
+                      <button
+                        type="button"
+                        disabled={isMigrationLocked}
+                        onClick={() => handleRemoveElecCategory(cat)}
+                        className="text-[#C4472F] font-bold disabled:opacity-50"
+                      >
+                        Confirm
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => setConfirmRemoveElecCat("")}
+                        className="text-[#5B6B68]"
+                      >
+                        Cancel
+                      </button>
+                    </>
+                  ) : (
                     <button
                       type="button"
-                      onClick={() => handleRemoveElecCategory(cat)}
-                      className="text-[#C4472F] font-bold"
+                      disabled={isMigrationLocked}
+                      onClick={() => setConfirmRemoveElecCat(cat)}
+                      aria-label={`Remove ${cat}`}
+                      className="text-[#5B6B68] hover:text-[#C4472F] disabled:opacity-50"
                     >
-                      Confirm
+                      <Trash2 size={12} />
                     </button>
-                    <button
-                      type="button"
-                      onClick={() => setConfirmRemoveElecCat("")}
-                      className="text-[#5B6B68]"
-                    >
-                      Cancel
-                    </button>
-                  </>
-                ) : (
-                  <button
-                    type="button"
-                    onClick={() => setConfirmRemoveElecCat(cat)}
-                    aria-label={`Remove ${cat}`}
-                    className="text-[#5B6B68] hover:text-[#C4472F]"
-                  >
-                    <Trash2 size={12} />
-                  </button>
-                )}
+                  ))}
               </span>
             ))}
           </div>
@@ -424,10 +484,15 @@ export function ElectricalSettingsTab({
               type="text"
               value={newExpCat}
               onChange={(e) => setNewExpCat(e.target.value)}
+              disabled={settingsDisabled}
               placeholder="New expense category"
               className="inp flex-1"
             />
-            <button type="submit" className="btn-primary px-3 py-2 text-xs flex items-center gap-1">
+            <button
+              type="submit"
+              disabled={settingsDisabled}
+              className="btn-primary px-3 py-2 text-xs flex items-center gap-1 disabled:opacity-50"
+            >
               <Plus size={14} /> Add
             </button>
           </form>
@@ -438,33 +503,37 @@ export function ElectricalSettingsTab({
                 className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg bg-[#F7F8F5] dark:bg-[#0B1417] border border-[#DDE3DA] dark:border-[#24363D] text-xs"
               >
                 {cat}
-                {confirmRemoveExpCat === cat ? (
-                  <>
+                {isOwner &&
+                  expenseCategories.length > 1 &&
+                  (confirmRemoveExpCat === cat ? (
+                    <>
+                      <button
+                        type="button"
+                        disabled={isMigrationLocked}
+                        onClick={() => handleRemoveExpCategory(cat)}
+                        className="text-[#C4472F] font-bold disabled:opacity-50"
+                      >
+                        Confirm
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => setConfirmRemoveExpCat("")}
+                        className="text-[#5B6B68]"
+                      >
+                        Cancel
+                      </button>
+                    </>
+                  ) : (
                     <button
                       type="button"
-                      onClick={() => handleRemoveExpCategory(cat)}
-                      className="text-[#C4472F] font-bold"
+                      disabled={isMigrationLocked}
+                      onClick={() => setConfirmRemoveExpCat(cat)}
+                      aria-label={`Remove ${cat}`}
+                      className="text-[#5B6B68] hover:text-[#C4472F] disabled:opacity-50"
                     >
-                      Confirm
+                      <Trash2 size={12} />
                     </button>
-                    <button
-                      type="button"
-                      onClick={() => setConfirmRemoveExpCat("")}
-                      className="text-[#5B6B68]"
-                    >
-                      Cancel
-                    </button>
-                  </>
-                ) : (
-                  <button
-                    type="button"
-                    onClick={() => setConfirmRemoveExpCat(cat)}
-                    aria-label={`Remove ${cat}`}
-                    className="text-[#5B6B68] hover:text-[#C4472F]"
-                  >
-                    <Trash2 size={12} />
-                  </button>
-                )}
+                  ))}
               </span>
             ))}
           </div>
@@ -489,6 +558,7 @@ export function ElectricalSettingsTab({
               type="email"
               value={inviteEmail}
               onChange={(e) => setInviteEmail(e.target.value)}
+              disabled={isMigrationLocked}
               placeholder="staff@example.com"
               className="inp"
               required
@@ -496,12 +566,17 @@ export function ElectricalSettingsTab({
             <select
               value={inviteRole}
               onChange={(e) => setInviteRole(e.target.value as "manager" | "cashier")}
+              disabled={isMigrationLocked}
               className="inp"
             >
-              <option value="cashier">Counter Cashier (POS &amp; Quotes)</option>
+              <option value="cashier">Counter Cashier (POS & Quotes)</option>
               <option value="manager">Shop Manager (POS, Stock, Cashbook)</option>
             </select>
-            <button type="submit" disabled={inviteBusy} className="btn-primary py-2 text-xs">
+            <button
+              type="submit"
+              disabled={inviteBusy || isMigrationLocked}
+              className="btn-primary py-2 text-xs disabled:opacity-50"
+            >
               {inviteBusy ? "Creating..." : "Generate Invite Code"}
             </button>
           </div>

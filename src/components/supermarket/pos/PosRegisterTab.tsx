@@ -6,7 +6,7 @@ import {
   type FormEvent,
   type KeyboardEvent,
 } from "react";
-import { ShoppingCart, Search, Plus, Minus, Play, Package } from "lucide-react";
+import { ShoppingCart, Search, Plus, Minus, Play, Package, Lock, X } from "lucide-react";
 import { fmt, fmtGHS, todayISO, uid } from "../../../lib/helpers";
 import {
   calculateCartTotals,
@@ -30,9 +30,11 @@ interface PosRegisterTabProps {
   categories: string[];
   taxConfig: TaxRatesConfig;
   activeShift: SupermarketShift | null;
+  canCloseShift: boolean;
   cashierName: string;
   isMigrationLocked: boolean;
   onOpenShift: (openingFloat: number) => void;
+  onCloseShift: (countedCash: number, countedMomo: number, notes?: string) => void;
   onCompleteSale: (sale: SupermarketSale) => void;
   showToast?: (msg: string, tone?: "ok" | "warn") => void;
 }
@@ -42,9 +44,11 @@ export const PosRegisterTab = memo(function PosRegisterTab({
   categories,
   taxConfig,
   activeShift,
+  canCloseShift,
   cashierName,
   isMigrationLocked,
   onOpenShift,
+  onCloseShift,
   onCompleteSale,
   showToast,
 }: PosRegisterTabProps) {
@@ -60,6 +64,10 @@ export const PosRegisterTab = memo(function PosRegisterTab({
   const [customerName, setCustomerName] = useState("");
   const [customerPhone, setCustomerPhone] = useState("");
   const [floatInput, setFloatInput] = useState("");
+  const [showCloseShift, setShowCloseShift] = useState(false);
+  const [countedCash, setCountedCash] = useState("");
+  const [countedMomo, setCountedMomo] = useState("");
+  const [closeNotes, setCloseNotes] = useState("");
 
   const productsById = useMemo(
     () => new Map(products.map((p) => [p.id, p])),
@@ -315,13 +323,26 @@ export const PosRegisterTab = memo(function PosRegisterTab({
       {/* Shift Banner */}
       <div className="bg-white dark:bg-[#132025] px-4 py-3 rounded-2xl border border-[#DDE3DA] dark:border-[#24363D] flex flex-wrap items-center justify-between gap-2 text-xs">
         {activeShift ? (
-          <div className="flex items-center gap-2 text-[#2A6E4A] dark:text-[#6EE7B7] font-semibold">
-            <span className="w-2 h-2 rounded-full bg-[#2A6E4A]" />
-            <span>
-              Active Shift: {activeShift.cashierName} · Opening Float{" "}
-              {fmtGHS(activeShift.openingFloat)}
-            </span>
-          </div>
+          <>
+            <div className="flex items-center gap-2 text-[#2A6E4A] dark:text-[#6EE7B7] font-semibold">
+              <span className="w-2 h-2 rounded-full bg-[#2A6E4A]" />
+              <span>
+                Active Shift: {activeShift.cashierName} · Opening Float{" "}
+                {fmtGHS(activeShift.openingFloat)}
+              </span>
+            </div>
+            {canCloseShift && (
+              <button
+                type="button"
+                disabled={isMigrationLocked}
+                onClick={() => setShowCloseShift((open) => !open)}
+                className="btn-primary py-1.5 px-3 text-xs bg-[#A63F36]"
+              >
+                {showCloseShift ? <X size={13} /> : <Lock size={13} />}
+                {showCloseShift ? "Cancel Close" : "Close Shift"}
+              </button>
+            )}
+          </>
         ) : (
           <form
             onSubmit={(e) => {
@@ -349,6 +370,39 @@ export const PosRegisterTab = memo(function PosRegisterTab({
           </form>
         )}
       </div>
+
+      {activeShift && canCloseShift && showCloseShift && (
+        <form
+          onSubmit={(event) => {
+            event.preventDefault();
+            onCloseShift(
+              Math.max(0, roundMoney(Number(countedCash))),
+              Math.max(0, roundMoney(Number(countedMomo))),
+              closeNotes.trim() || undefined,
+            );
+            setCountedCash("");
+            setCountedMomo("");
+            setCloseNotes("");
+            setShowCloseShift(false);
+          }}
+          className="rounded-2xl border border-[#E8C4BE] bg-[#FFF8F6] dark:bg-[#241918] p-4 space-y-3"
+        >
+          <div>
+            <p className="font-bold text-sm text-[#7D2C25] dark:text-[#FCA5A5]">Blind shift close count</p>
+            <p className="mt-1 text-xs text-[#6B4E4A] dark:text-[#D6B7B2]">
+              Count the drawer cash and MoMo receipts before submitting. Expected totals and variances will be recorded in the shift report.
+            </p>
+          </div>
+          <div className="grid sm:grid-cols-3 gap-2">
+            <input type="number" min="0" step="0.01" value={countedCash} onChange={(event) => setCountedCash(event.target.value)} placeholder="Counted Drawer Cash (GHS)" className="inp" required />
+            <input type="number" min="0" step="0.01" value={countedMomo} onChange={(event) => setCountedMomo(event.target.value)} placeholder="Counted MoMo Total (GHS)" className="inp" required />
+            <input value={closeNotes} onChange={(event) => setCloseNotes(event.target.value)} placeholder="Shift notes (optional)" className="inp" />
+          </div>
+          <button type="submit" disabled={isMigrationLocked} className="btn-primary bg-[#A63F36]">
+            Submit Count &amp; Close Shift
+          </button>
+        </form>
+      )}
 
       <div className="grid lg:grid-cols-3 gap-4">
         {/* Product Grid */}

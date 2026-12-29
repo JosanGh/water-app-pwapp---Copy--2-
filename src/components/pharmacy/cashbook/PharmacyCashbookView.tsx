@@ -9,6 +9,7 @@ import type {
   PharmacyExpense,
   PharmacySaleRecord,
 } from "../types";
+import { RecordListControls } from "../../common/RecordListControls";
 
 interface PharmacyCashbookViewProps {
   drugs: PharmacyDrug[];
@@ -52,6 +53,7 @@ export const PharmacyCashbookView = memo(function PharmacyCashbookView({
   showToast,
 }: PharmacyCashbookViewProps) {
   const canVoid = userRole === "owner" || userRole === "manager";
+  const canManageCashbook = userRole === "owner" || userRole === "manager";
   const today = todayISO();
 
   const [expCategory, setExpCategory] = useState(
@@ -70,6 +72,16 @@ export const PharmacyCashbookView = memo(function PharmacyCashbookView({
   const [debtMethod, setDebtMethod] = useState<"Cash" | "MoMo" | "Bank">(
     "Cash",
   );
+  const [salesPage, setSalesPage] = useState(1);
+  const [salesNewestFirst, setSalesNewestFirst] = useState(true);
+  const salesPageSize = 12;
+  const orderedSales = useMemo(() => [...sales].sort((a, b) => {
+    const time = (sale: PharmacySaleRecord) => new Date(sale.createdAt || sale.date || 0).getTime() || 0;
+    const difference = time(b) - time(a);
+    return (salesNewestFirst ? difference : -difference) || String(a.receiptNo).localeCompare(String(b.receiptNo));
+  }), [sales, salesNewestFirst]);
+  const salesPageCount = Math.max(1, Math.ceil(orderedSales.length / salesPageSize));
+  const visibleSales = orderedSales.slice((Math.min(salesPage, salesPageCount) - 1) * salesPageSize, Math.min(salesPage, salesPageCount) * salesPageSize);
 
   const summary = useMemo(() => {
     const activeSales = sales.filter((s) => !s.voided);
@@ -216,7 +228,7 @@ export const PharmacyCashbookView = memo(function PharmacyCashbookView({
 
       {/* Expense, Credit Payment & Bank Deposit Forms */}
       <div className="grid md:grid-cols-3 gap-4">
-        <form
+        {canManageCashbook && <form
           onSubmit={handleAddExpense}
           className="rounded-2xl bg-white dark:bg-[#11211B] border border-[#D4E4DC] dark:border-[#213B31] p-4 space-y-2.5"
         >
@@ -271,7 +283,7 @@ export const PharmacyCashbookView = memo(function PharmacyCashbookView({
           >
             Save Expense
           </button>
-        </form>
+        </form>}
 
         <form
           onSubmit={handleAddDebtPayment}
@@ -319,7 +331,7 @@ export const PharmacyCashbookView = memo(function PharmacyCashbookView({
           </button>
         </form>
 
-        <form
+        {canManageCashbook && <form
           onSubmit={handleAddDeposit}
           className="rounded-2xl bg-white dark:bg-[#11211B] border border-[#D4E4DC] dark:border-[#213B31] p-4 space-y-2.5"
         >
@@ -358,7 +370,7 @@ export const PharmacyCashbookView = memo(function PharmacyCashbookView({
           >
             Save Deposit
           </button>
-        </form>
+        </form>}
       </div>
 
       {/* Recent Dispensing Receipts Table */}
@@ -366,6 +378,14 @@ export const PharmacyCashbookView = memo(function PharmacyCashbookView({
         <h3 className="font-bold text-sm text-[#102A20] dark:text-white">
           Dispensing Log ({sales.length})
         </h3>
+        <RecordListControls
+          total={orderedSales.length}
+          page={Math.min(salesPage, salesPageCount)}
+          pageSize={salesPageSize}
+          onPageChange={setSalesPage}
+          newestFirst={salesNewestFirst}
+          onNewestFirstChange={setSalesNewestFirst}
+        />
         <table className="w-full text-xs">
           <thead>
             <tr className="bg-[#EEF7F2] dark:bg-[#0B1713] text-left text-[#134E36] dark:text-emerald-200">
@@ -388,7 +408,7 @@ export const PharmacyCashbookView = memo(function PharmacyCashbookView({
                 </td>
               </tr>
             ) : (
-              sales.map((sale) => (
+              visibleSales.map((sale) => (
                 <tr
                   key={sale.id}
                   className={`border-t border-[#E6F1EC] dark:border-[#1D362C] ${

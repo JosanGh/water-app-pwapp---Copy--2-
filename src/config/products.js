@@ -136,6 +136,7 @@ export const SCHOOL_NAV_ITEMS = Object.freeze([
     ],
   },
   { id: "school:portal", label: "Student Portal", icon: "UserCheck" },
+  { id: "workspace:branches", label: "Sub-branches", icon: "Network", roles: ["owner"] },
   { id: "school:settings", label: "School Settings", icon: "Settings" },
 ]);
 

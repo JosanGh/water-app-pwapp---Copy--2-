@@ -4,9 +4,11 @@ import {
   applySaleToProducts,
   calculateCartTotals,
   computeShiftReconciliation,
+  getSupermarketProductsForBranch,
   parseProductsCsv,
   resolveLineUnitPrice,
   restoreSaleToProducts,
+  saveSupermarketProductsForBranch,
   validateCartStock,
 } from "./engine.ts";
 import type { CartItem, SupermarketProduct } from "./types.ts";
@@ -117,6 +119,21 @@ test("deducts base units on sale and restores exact stock on void", () => {
     ],
   });
   assert.equal(restored[0].stockQty, 26);
+});
+
+test("keeps supermarket inventory balances isolated by branch", () => {
+  const mainProducts = getSupermarketProductsForBranch([SAMPLE_MILK], "main");
+  const branchProducts = getSupermarketProductsForBranch([SAMPLE_MILK], "east");
+  assert.equal(mainProducts[0].stockQty, SAMPLE_MILK.stockQty);
+  assert.equal(branchProducts[0].stockQty, 0);
+
+  const stockedBranch = saveSupermarketProductsForBranch(
+    [SAMPLE_MILK],
+    [{ ...branchProducts[0], stockQty: 8 }],
+    "east",
+  );
+  assert.equal(getSupermarketProductsForBranch(stockedBranch, "main")[0].stockQty, 26);
+  assert.equal(getSupermarketProductsForBranch(stockedBranch, "east")[0].stockQty, 8);
 });
 
 test("computes blind shift cash and MoMo variance", () => {

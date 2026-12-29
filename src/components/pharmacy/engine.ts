@@ -15,6 +15,79 @@ export function roundQty(value: number): number {
   return Math.round((Number(value) || 0) * 1000) / 1000;
 }
 
+export function findPharmacyDrugByCode(
+  drugs: PharmacyDrug[],
+  rawCode: string,
+): { drug: PharmacyDrug; unitMode: PharmacyUnitMode } | null {
+  const code = String(rawCode || "").trim().toLowerCase();
+  if (!code) return null;
+  const packDrug = drugs.find(
+    (drug) => drug.packBarcode?.trim().toLowerCase() === code,
+  );
+  if (packDrug) return { drug: packDrug, unitMode: "pack" };
+  const baseDrug = drugs.find(
+    (drug) =>
+      drug.barcode?.trim().toLowerCase() === code ||
+      drug.sku.trim().toLowerCase() === code,
+  );
+  return baseDrug ? { drug: baseDrug, unitMode: "base" } : null;
+}
+
+export function getPharmacyDrugsForBranch(
+  catalog: PharmacyDrug[],
+  branchId: string,
+): PharmacyDrug[] {
+  return catalog.map((drug) => ({
+    ...drug,
+    batches: (drug.batches || []).map((batch) => ({
+      ...batch,
+      qtyAvailable: branchId === "main"
+        ? Number(batch.stockByBranch?.main ?? batch.qtyAvailable) || 0
+        : Number(batch.stockByBranch?.[branchId]) || 0,
+    })),
+  }));
+}
+
+export function savePharmacyDrugsForBranch(
+  catalog: PharmacyDrug[],
+  branchDrugs: PharmacyDrug[],
+  branchId: string,
+): PharmacyDrug[] {
+  const edited = new Map(branchDrugs.map((drug) => [String(drug.id), drug]));
+  const merged = catalog.map((drug) => {
+    const next = edited.get(String(drug.id));
+    if (!next) return drug;
+    const oldBatches = new Map((drug.batches || []).map((batch) => [String(batch.id), batch]));
+    return {
+      ...drug,
+      ...next,
+      batches: (next.batches || []).map((batch) => {
+        const old = oldBatches.get(String(batch.id));
+        return {
+          ...old,
+          ...batch,
+          stockByBranch: {
+            ...(old?.stockByBranch || {}),
+            [branchId]: Number(batch.qtyAvailable) || 0,
+          },
+        };
+      }),
+    };
+  });
+  for (const [id, drug] of edited) {
+    if (!catalog.some((item) => String(item.id) === id)) {
+      merged.push({
+        ...drug,
+        batches: (drug.batches || []).map((batch) => ({
+          ...batch,
+          stockByBranch: { ...(batch.stockByBranch || {}), [branchId]: Number(batch.qtyAvailable) || 0 },
+        })),
+      });
+    }
+  }
+  return merged;
+}
+
 export function getDrugSellableStock(
   drug: PharmacyDrug,
   asOfDateISO: string,

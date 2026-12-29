@@ -30,6 +30,8 @@ import {
   roundMoney,
   roundQty,
   validateElectricalStock,
+  createElectricalDocumentNumber,
+  getElectricalCreditSaleBalances,
 } from "../engine";
 
 type CashbookSubTab = "quotes" | "sales" | "cashbook";
@@ -51,15 +53,20 @@ interface Props {
   };
   userRole: string;
   userName: string;
+  branchId?: string;
   isMigrationLocked: boolean;
   activeView?: CashbookSubTab;
   onViewChange?: (view: CashbookSubTab) => void;
-  onSaveQuotes: (nextQuotes: ElectricalQuote[], auditAction: string, detail: string) => void;
+  onSaveQuotes: (
+    nextQuotes: ElectricalQuote[],
+    auditAction: string,
+    detail: string,
+  ) => boolean | void | Promise<boolean | void>;
   onConvertQuoteToSale: (params: {
     nextQuotes: ElectricalQuote[];
     nextProducts: ElectricalProduct[];
     sale: ElectricalSaleRecord;
-  }) => void;
+  }) => boolean | void | Promise<boolean | void>;
   onVoidSale: (params: {
     saleId: string;
     nextProducts: ElectricalProduct[];
@@ -86,6 +93,7 @@ export function ElectricalQuotesCashbookTab({
   businessDetails,
   userRole,
   userName,
+  branchId = "main",
   isMigrationLocked,
   activeView,
   onViewChange,
@@ -109,11 +117,15 @@ export function ElectricalQuotesCashbookTab({
   };
 
   // Quotes state
-  const [quoteStatusFilter, setQuoteStatusFilter] = useState<"open" | "converted" | "all">("open");
+  const [quoteStatusFilter, setQuoteStatusFilter] = useState<
+    "open" | "converted" | "voided" | "all"
+  >("open");
   const [quoteQuery, setQuoteQuery] = useState("");
   const [convertingQuoteId, setConvertingQuoteId] = useState<string | null>(null);
   const [convertMethod, setConvertMethod] = useState<ElectricalPaymentMethod>("Cash");
   const [convertCashAmt, setConvertCashAmt] = useState("");
+  const [convertMomoReference, setConvertMomoReference] = useState("");
+  const [quoteActionBusy, setQuoteActionBusy] = useState(false);
   const [voidingQuoteId, setVoidingQuoteId] = useState<string | null>(null);
   const [previewQuote, setPreviewQuote] = useState<ElectricalQuote | null>(null);
 
@@ -125,7 +137,7 @@ export function ElectricalQuotesCashbookTab({
   const [voidReason, setVoidReason] = useState("");
 
   // Cashbook forms
-  const [debtCustomer, setDebtCustomer] = useState("");
+  const [debtSaleId, setDebtSaleId] = useState("");
   const [debtAmount, setDebtAmount] = useState("");
   const [debtMethod, setDebtMethod] = useState<"cash" | "momo" | "bank">("cash");
   const [debtNote, setDebtNote] = useState("");
@@ -137,6 +149,11 @@ export function ElectricalQuotesCashbookTab({
   const [depBank, setDepBank] = useState("");
   const [depRef, setDepRef] = useState("");
   const [depAmount, setDepAmount] = useState("");
+
+  const productsById = useMemo(
+    () => new Map(products.map((p) => [p.id, p])),
+    [products],
+  );
 
   const activeSales = useMemo(() => sales.filter((s) => !s.voided), [sales]);
 
@@ -160,36 +177,15 @@ export function ElectricalQuotesCashbookTab({
     };
   }, [activeSales, debtPayments, expenses, bankDeposits]);
 
-  const outstandingCredits = useMemo(() => {
-    const byCustomer = new Map<string, { creditTotal: number; paidTotal: number }>();
-
-    for (const s of activeSales) {
-      const credit = Number(s.creditAmount || 0);
-      if (credit <= 0) continue;
-      const name = (s.customerName || "Walk-in Credit").trim();
-      const entry = byCustomer.get(name) || { creditTotal: 0, paidTotal: 0 };
-      entry.creditTotal += credit;
-      byCustomer.set(name, entry);
-    }
-
-    for (const p of debtPayments) {
-      const name = (p.customerName || "").trim();
-      if (!name) continue;
-      const entry = byCustomer.get(name) || { creditTotal: 0, paidTotal: 0 };
-      entry.paidTotal += Number(p.amount || 0);
-      byCustomer.set(name, entry);
-    }
-
-    return Array.from(byCustomer.entries())
-      .map(([customerName, vals]) => ({
-        customerName,
-        creditTotal: vals.creditTotal,
-        paidTotal: vals.paidTotal,
-        balance: Math.max(0, Number((vals.creditTotal - vals.paidTotal).toFixed(2))),
-      }))
-      .filter((row) => row.balance > 0)
-      .sort((a, b) => b.balance - a.balance);
-  }, [activeSales, debtPayments]);
+  const creditSaleBalances = useMemo(
+    () => getElectricalCreditSaleBalances(sales, debtPayments),
+    [sales, debtPayments],
+  );
+  const outstandingCredits = useMemo(
+    () => creditSaleBalances.filter((sale) => sale.balance > 0),
+    [creditSaleBalances],
+  );
+  const selectedCreditBalance = outstandingCredits.find((sale) => sale.saleId === debtSaleId);
 
   const totalOutstandingCredit = useMemo(
     () => outstandingCredits.reduce((sum, c) => sum + c.balance, 0),
@@ -236,7 +232,8 @@ export function ElectricalQuotesCashbookTab({
     });
   }, [sales, salesQuery, salesFilter, salesSortAsc]);
 
-  const handleConfirmConvertQuote = (quote: ElectricalQuote) => {
+  const handleConfirmConvertQuote = async (quote: ElectricalQuote) => {
+    if (quoteActionBusy) return;
     if (isMigrationLocked) {
       showToast("Company records are locked until legacy migration completes.", "warn");
       return;
@@ -246,26 +243,32 @@ export function ElectricalQuotesCashbookTab({
       return;
     }
 
-    const stockCheck = validateElectricalStock(products, quote.items) as {
-      valid: boolean;
-      errors: string[];
-    };
-    if (!stockCheck.valid) {
+    const stockCheck = validateElectricalStock(quote.items, productsById);
+    if (!stockCheck.ok) {
       showToast(
-        stockCheck.errors[0] || "Insufficient stock to convert this quote.",
+        stockCheck.message || "Insufficient stock to convert this quote.",
         "warn",
       );
       return;
     }
 
-    const totals = calculateElectricalCartTotals(quote.items, { taxRatePercent });
+    const quoteTaxRate = Number(quote.taxRatePercent ?? taxRatePercent);
+    const totals = calculateElectricalCartTotals(quote.items, {
+      discount: Number(quote.discount) || 0,
+      taxRatePercent: quoteTaxRate,
+    });
     let cashAmount = 0;
     let momoAmount = 0;
     let creditAmount = 0;
 
     if (convertMethod === "Cash") cashAmount = totals.totalAmount;
-    else if (convertMethod === "Mobile Money") momoAmount = totals.totalAmount;
-    else if (convertMethod === "Credit") creditAmount = totals.totalAmount;
+    else if (convertMethod === "Mobile Money") {
+      if (!convertMomoReference.trim()) {
+        showToast("Enter the MoMo transaction reference for reconciliation.", "warn");
+        return;
+      }
+      momoAmount = totals.totalAmount;
+    } else if (convertMethod === "Credit") creditAmount = totals.totalAmount;
     else if (convertMethod === "Split") {
       const parsedCash = Number(convertCashAmt);
       if (!Number.isFinite(parsedCash) || parsedCash <= 0 || parsedCash >= totals.totalAmount) {
@@ -274,6 +277,10 @@ export function ElectricalQuotesCashbookTab({
       }
       cashAmount = Number(parsedCash.toFixed(2));
       momoAmount = Number((totals.totalAmount - cashAmount).toFixed(2));
+      if (!convertMomoReference.trim()) {
+        showToast("Enter the MoMo transaction reference for the split payment.", "warn");
+        return;
+      }
     }
 
     const nowISO = new Date().toISOString();
@@ -287,14 +294,14 @@ export function ElectricalQuotesCashbookTab({
         baseUnitsSold,
         lineTotal,
         costOfGoods,
-        warrantyExpiresAt: computeWarrantyExpiryISO(saleDate, item.warrantyMonths),
+        warrantyUntil: computeWarrantyExpiryISO(saleDate, item.warrantyMonths),
       };
     });
 
     const saleId = uid();
     const sale: ElectricalSaleRecord = {
       id: saleId,
-      receiptNo: `EL-${Date.now().toString().slice(-6)}`,
+      receiptNo: createElectricalDocumentNumber("EL"),
       date: saleDate,
       createdAt: nowISO,
       ts: nowISO,
@@ -303,7 +310,7 @@ export function ElectricalQuotesCashbookTab({
       subtotal: totals.subtotal,
       discount: totals.discount,
       taxAmount: totals.taxAmount,
-      taxRatePercent,
+      taxRatePercent: quoteTaxRate,
       totalAmount: totals.totalAmount,
       costOfGoods: totals.costOfGoods,
       grossProfit: totals.grossProfit,
@@ -311,6 +318,10 @@ export function ElectricalQuotesCashbookTab({
       paymentMethod: convertMethod,
       cashAmount,
       momoAmount,
+      momoReference:
+        convertMethod === "Split" || convertMethod === "Mobile Money"
+          ? convertMomoReference.trim() || undefined
+          : undefined,
       creditAmount,
       balanceDue: creditAmount,
       customerName: quote.customerName,
@@ -318,6 +329,7 @@ export function ElectricalQuotesCashbookTab({
       projectRef: quote.projectRef,
       cashierName: userName,
       soldBy: userName,
+      branchId: quote.branchId || branchId,
     };
 
     const nextProducts = deductElectricalStock(products, stampedItems);
@@ -325,14 +337,27 @@ export function ElectricalQuotesCashbookTab({
       q.id === quote.id ? { ...q, status: "converted" as const, convertedSaleId: saleId } : q,
     );
 
-    onConvertQuoteToSale({ nextQuotes, nextProducts, sale });
-    setConvertingQuoteId(null);
-    setConvertCashAmt("");
-    onViewReceipt(sale);
-    showToast(`Quote ${quote.quoteNumber} converted to Sale ${sale.receiptNo}.`);
+    setQuoteActionBusy(true);
+    try {
+      const saved = await onConvertQuoteToSale({ nextQuotes, nextProducts, sale });
+      if (saved === false) return;
+      setConvertingQuoteId(null);
+      setConvertCashAmt("");
+      setConvertMomoReference("");
+      onViewReceipt(sale);
+      showToast(`Quote ${quote.quoteNumber} converted to Sale ${sale.receiptNo}.`);
+    } catch (error) {
+      showToast(
+        error instanceof Error ? error.message : "Could not convert quote to sale.",
+        "warn",
+      );
+    } finally {
+      setQuoteActionBusy(false);
+    }
   };
 
-  const handleConfirmVoidQuote = (quote: ElectricalQuote) => {
+  const handleConfirmVoidQuote = async (quote: ElectricalQuote) => {
+    if (quoteActionBusy) return;
     if (isMigrationLocked) {
       showToast("Company records are locked until legacy migration completes.", "warn");
       return;
@@ -340,9 +365,24 @@ export function ElectricalQuotesCashbookTab({
     const nextQuotes = quotes.map((q) =>
       q.id === quote.id ? { ...q, status: "voided" as const } : q,
     );
-    onSaveQuotes(nextQuotes, "Voided Electrical Quote", `${quote.quoteNumber} · ${quote.customerName}`);
-    setVoidingQuoteId(null);
-    showToast(`Quote ${quote.quoteNumber} marked void.`);
+    setQuoteActionBusy(true);
+    try {
+      const saved = await onSaveQuotes(
+        nextQuotes,
+        "Voided Electrical Quote",
+        `${quote.quoteNumber} · ${quote.customerName}`,
+      );
+      if (saved === false) return;
+      setVoidingQuoteId(null);
+      showToast(`Quote ${quote.quoteNumber} marked void.`);
+    } catch (error) {
+      showToast(
+        error instanceof Error ? error.message : "Could not void this quote.",
+        "warn",
+      );
+    } finally {
+      setQuoteActionBusy(false);
+    }
   };
 
   const handleConfirmVoidSale = (sale: ElectricalSaleRecord) => {
@@ -352,6 +392,19 @@ export function ElectricalQuotesCashbookTab({
     }
     if (isMigrationLocked) {
       showToast("Company records are locked until legacy migration completes.", "warn");
+      return;
+    }
+    const hasRepayment = debtPayments.some((payment) =>
+      payment.saleId
+        ? payment.saleId === sale.id
+        : payment.customerName.trim().toLocaleLowerCase() ===
+          (sale.customerName || sale.contractorName || "").trim().toLocaleLowerCase(),
+    );
+    if (hasRepayment) {
+      showToast(
+        "This credit sale has repayments recorded. Reverse or reconcile those repayments before voiding the sale.",
+        "warn",
+      );
       return;
     }
     const cleanReason = voidReason.trim();
@@ -379,14 +432,21 @@ export function ElectricalQuotesCashbookTab({
       showToast("Company records are locked until legacy migration completes.", "warn");
       return;
     }
-    const customer = debtCustomer.trim();
+    const selectedBalance = outstandingCredits.find((sale) => sale.saleId === debtSaleId);
     const amount = Number(debtAmount);
-    if (!customer) {
-      showToast("Customer or contractor name is required.", "warn");
+    if (!selectedBalance) {
+      showToast("Select an outstanding credit sale.", "warn");
       return;
     }
     if (!Number.isFinite(amount) || amount <= 0) {
       showToast("Enter a valid positive repayment amount.", "warn");
+      return;
+    }
+    if (amount > selectedBalance.balance) {
+      showToast(
+        `Repayment cannot exceed the remaining balance of ${fmtGHS(selectedBalance.balance)}.`,
+        "warn",
+      );
       return;
     }
 
@@ -394,13 +454,16 @@ export function ElectricalQuotesCashbookTab({
       id: uid(),
       date: todayISO(),
       ts: new Date().toISOString(),
-      customerName: customer,
+      customerName: selectedBalance.customerName,
       amount: Number(amount.toFixed(2)),
       method: debtMethod,
       note: debtNote.trim() || undefined,
       receivedBy: userName,
+      saleId: selectedBalance.saleId,
+      receiptNo: selectedBalance.receiptNo,
+      branchId,
     });
-    setDebtCustomer("");
+    setDebtSaleId("");
     setDebtAmount("");
     setDebtNote("");
     showToast("Credit repayment recorded.");
@@ -431,6 +494,7 @@ export function ElectricalQuotesCashbookTab({
       description: desc,
       amount: Number(amount.toFixed(2)),
       recordedBy: userName,
+      branchId,
     });
     setExpDesc("");
     setExpAmount("");
@@ -462,6 +526,7 @@ export function ElectricalQuotesCashbookTab({
       slipRef: depRef.trim() || `DEP-${Date.now().toString().slice(-5)}`,
       amount: Number(amount.toFixed(2)),
       depositedBy: userName,
+      branchId,
     });
     setDepBank("");
     setDepRef("");
@@ -494,7 +559,7 @@ export function ElectricalQuotesCashbookTab({
                 : "bg-white dark:bg-[#132025] text-[#0B3B45] dark:text-[#EAF3F1] border-[#DDE3DA] dark:border-[#24363D]"
             }`}
           >
-            Sales &amp; Void Ledger ({activeSales.length})
+            Sales & Void Ledger ({activeSales.length})
           </button>
           <button
             type="button"
@@ -505,7 +570,7 @@ export function ElectricalQuotesCashbookTab({
                 : "bg-white dark:bg-[#132025] text-[#0B3B45] dark:text-[#EAF3F1] border-[#DDE3DA] dark:border-[#24363D]"
             }`}
           >
-            Credit &amp; Cashbook
+            Credit & Cashbook
           </button>
         </div>
 
@@ -531,8 +596,8 @@ export function ElectricalQuotesCashbookTab({
                 className="inp pl-9 w-full"
               />
             </div>
-            <div className="flex gap-1.5">
-              {(["open", "converted", "all"] as const).map((status) => (
+            <div className="flex flex-wrap gap-1.5">
+              {(["open", "converted", "voided", "all"] as const).map((status) => (
                 <button
                   key={status}
                   type="button"
@@ -625,11 +690,12 @@ export function ElectricalQuotesCashbookTab({
                         <>
                           <button
                             type="button"
+                            disabled={isMigrationLocked || quoteActionBusy}
                             onClick={() => {
                               setConvertingQuoteId(isConverting ? null : quote.id);
                               setVoidingQuoteId(null);
                             }}
-                            className="px-3 py-1.5 rounded-lg bg-[#2A6E4A] text-white text-xs font-semibold flex items-center gap-1.5"
+                            className="px-3 py-1.5 rounded-lg bg-[#2A6E4A] text-white text-xs font-semibold flex items-center gap-1.5 disabled:opacity-50"
                           >
                             <CheckCircle2 size={13} /> Convert to Sale
                           </button>
@@ -637,11 +703,12 @@ export function ElectricalQuotesCashbookTab({
                           {canManageQuotes && !isVoiding && (
                             <button
                               type="button"
+                              disabled={isMigrationLocked || quoteActionBusy}
                               onClick={() => {
                                 setVoidingQuoteId(quote.id);
                                 setConvertingQuoteId(null);
                               }}
-                              className="px-3 py-1.5 rounded-lg border border-red-200 text-[#C4472F] text-xs font-semibold flex items-center gap-1"
+                              className="px-3 py-1.5 rounded-lg border border-red-200 text-[#C4472F] text-xs font-semibold flex items-center gap-1 disabled:opacity-50"
                             >
                               <Ban size={13} /> Void Quote
                             </button>
@@ -659,6 +726,7 @@ export function ElectricalQuotesCashbookTab({
                           <select
                             value={convertMethod}
                             onChange={(e) => setConvertMethod(e.target.value as ElectricalPaymentMethod)}
+                            disabled={isMigrationLocked || quoteActionBusy}
                             className="inp"
                           >
                             <option value="Cash">Cash</option>
@@ -668,34 +736,53 @@ export function ElectricalQuotesCashbookTab({
                           </select>
                         </div>
 
-                        {convertMethod === "Split" && (
-                          <div>
-                            <label className="block text-[11px] font-semibold text-[#5B6B68] mb-1">
-                              Cash Portion (GH₵)
-                            </label>
-                            <input
-                              type="number"
-                              step="0.01"
-                              min="0.01"
-                              value={convertCashAmt}
-                              onChange={(e) => setConvertCashAmt(e.target.value)}
-                              className="inp w-36"
-                              placeholder="0.00"
-                            />
+                        {(convertMethod === "Split" || convertMethod === "Mobile Money") && (
+                          <div className="flex flex-wrap gap-2">
+                            {convertMethod === "Split" && (
+                              <div>
+                                <label className="block text-[11px] font-semibold text-[#5B6B68] mb-1">
+                                  Cash Portion (GH₵)
+                                </label>
+                                <input
+                                  type="number"
+                                  step="0.01"
+                                  min="0.01"
+                                  value={convertCashAmt}
+                                  onChange={(e) => setConvertCashAmt(e.target.value)}
+                                  disabled={isMigrationLocked || quoteActionBusy}
+                                  className="inp w-36"
+                                  placeholder="0.00"
+                                />
+                              </div>
+                            )}
+                            <div>
+                              <label className="block text-[11px] font-semibold text-[#5B6B68] mb-1">
+                                MoMo reference
+                              </label>
+                              <input
+                                value={convertMomoReference}
+                                onChange={(e) => setConvertMomoReference(e.target.value)}
+                                disabled={isMigrationLocked || quoteActionBusy}
+                                className="inp w-40"
+                                placeholder="Transaction ID"
+                              />
+                            </div>
                           </div>
                         )}
 
                         <button
                           type="button"
-                          onClick={() => handleConfirmConvertQuote(quote)}
-                          className="btn-primary px-4 py-2 text-xs"
+                          disabled={isMigrationLocked || quoteActionBusy}
+                          onClick={() => void handleConfirmConvertQuote(quote)}
+                          className="btn-primary px-4 py-2 text-xs disabled:opacity-50"
                         >
-                          Confirm &amp; Issue Receipt
+                          {quoteActionBusy ? "Saving..." : "Confirm & Issue Receipt"}
                         </button>
                         <button
                           type="button"
+                          disabled={quoteActionBusy}
                           onClick={() => setConvertingQuoteId(null)}
-                          className="px-3 py-2 rounded-lg border border-[#DDE3DA] dark:border-[#24363D] text-xs font-semibold"
+                          className="px-3 py-2 rounded-lg border border-[#DDE3DA] dark:border-[#24363D] text-xs font-semibold disabled:opacity-50"
                         >
                           Cancel
                         </button>
@@ -709,15 +796,17 @@ export function ElectricalQuotesCashbookTab({
                         </span>
                         <button
                           type="button"
-                          onClick={() => handleConfirmVoidQuote(quote)}
-                          className="px-3 py-1.5 rounded-lg bg-[#C4472F] text-white text-xs font-semibold"
+                          disabled={isMigrationLocked || quoteActionBusy}
+                          onClick={() => void handleConfirmVoidQuote(quote)}
+                          className="px-3 py-1.5 rounded-lg bg-[#C4472F] text-white text-xs font-semibold disabled:opacity-50"
                         >
-                          Confirm Void
+                          {quoteActionBusy ? "Saving..." : "Confirm Void"}
                         </button>
                         <button
                           type="button"
+                          disabled={quoteActionBusy}
                           onClick={() => setVoidingQuoteId(null)}
-                          className="px-3 py-1.5 rounded-lg border border-[#DDE3DA] text-xs font-semibold bg-white dark:bg-[#132025]"
+                          className="px-3 py-1.5 rounded-lg border border-[#DDE3DA] text-xs font-semibold bg-white dark:bg-[#132025] disabled:opacity-50"
                         >
                           Keep Open
                         </button>
@@ -837,13 +926,14 @@ export function ElectricalQuotesCashbookTab({
                     {isOwner && !sale.voided && (
                       <button
                         type="button"
+                        disabled={isMigrationLocked}
                         onClick={() => {
                           setVoidingSaleId(voidingSaleId === sale.id ? null : sale.id);
                           setVoidReason("");
                         }}
-                        className="px-3 py-1.5 rounded-lg border border-red-200 text-[#C4472F] text-xs font-semibold flex items-center gap-1"
+                        className="px-3 py-1.5 rounded-lg border border-red-200 text-[#C4472F] text-xs font-semibold flex items-center gap-1 disabled:opacity-50"
                       >
-                        <Ban size={13} /> Void &amp; Restore Stock
+                        <Ban size={13} /> Void & Restore Stock
                       </button>
                     )}
                   </div>
@@ -854,13 +944,15 @@ export function ElectricalQuotesCashbookTab({
                         type="text"
                         value={voidReason}
                         onChange={(e) => setVoidReason(e.target.value)}
+                        disabled={isMigrationLocked}
                         placeholder="Reason for voiding (required)..."
                         className="inp flex-1 min-w-[200px]"
                       />
                       <button
                         type="button"
+                        disabled={isMigrationLocked}
                         onClick={() => handleConfirmVoidSale(sale)}
-                        className="px-3 py-2 rounded-lg bg-[#C4472F] text-white text-xs font-semibold"
+                        className="px-3 py-2 rounded-lg bg-[#C4472F] text-white text-xs font-semibold disabled:opacity-50"
                       >
                         Confirm Void
                       </button>
@@ -915,27 +1007,29 @@ export function ElectricalQuotesCashbookTab({
           {outstandingCredits.length > 0 && (
             <div className="bg-white dark:bg-[#132025] p-4 rounded-2xl border border-[#DDE3DA] dark:border-[#24363D] space-y-3">
               <p className="font-bold text-sm text-[#0B3B45] dark:text-[#EAF3F1]">
-                Contractor &amp; Customer Credit Balances
+                Contractor & Customer Credit Balances
               </p>
               <div className="grid sm:grid-cols-2 lg:grid-cols-3 gap-2.5">
                 {outstandingCredits.map((c) => (
                   <div
-                    key={c.customerName}
+                    key={c.saleId}
                     className="p-3 rounded-xl bg-[#F7F8F5] dark:bg-[#0B1417] border border-[#DDE3DA] dark:border-[#24363D] flex items-center justify-between gap-2"
                   >
                     <div className="min-w-0">
                       <p className="font-semibold text-xs truncate">{c.customerName}</p>
+                      <p className="text-[10px] text-slate-500">Receipt {c.receiptNo}</p>
                       <p className="font-mono font-extrabold text-sm text-[#C4472F]">
                         {fmtGHS(c.balance)}
                       </p>
                     </div>
                     <button
                       type="button"
+                      disabled={isMigrationLocked}
                       onClick={() => {
-                        setDebtCustomer(c.customerName);
+                        setDebtSaleId(c.saleId);
                         setDebtAmount(String(c.balance));
                       }}
-                      className="px-2.5 py-1.5 rounded-lg bg-[#0B3B45] text-white text-[11px] font-semibold shrink-0"
+                      className="px-2.5 py-1.5 rounded-lg bg-[#0B3B45] text-white text-[11px] font-semibold shrink-0 disabled:opacity-50"
                     >
                       Settle
                     </button>
@@ -957,21 +1051,34 @@ export function ElectricalQuotesCashbookTab({
                   Record Credit Repayment
                 </p>
               </div>
-              <input
-                type="text"
-                value={debtCustomer}
-                onChange={(e) => setDebtCustomer(e.target.value)}
-                placeholder="Customer / Contractor Name"
+              <select
+                value={debtSaleId}
+                onChange={(e) => {
+                  const saleId = e.target.value;
+                  setDebtSaleId(saleId);
+                  const match = outstandingCredits.find((sale) => sale.saleId === saleId);
+                  if (match) setDebtAmount(String(match.balance));
+                }}
+                disabled={isMigrationLocked}
                 className="inp w-full"
                 required
-              />
+              >
+                <option value="">Select credit receipt</option>
+                {outstandingCredits.map((sale) => (
+                  <option key={sale.saleId} value={sale.saleId}>
+                    {sale.receiptNo} · {sale.customerName} · {fmtGHS(sale.balance)} due
+                  </option>
+                ))}
+              </select>
               <div className="grid grid-cols-2 gap-2">
                 <input
                   type="number"
                   step="0.01"
                   min="0.01"
+                  max={selectedCreditBalance?.balance}
                   value={debtAmount}
                   onChange={(e) => setDebtAmount(e.target.value)}
+                  disabled={isMigrationLocked}
                   placeholder="Amount (GH₵)"
                   className="inp"
                   required
@@ -979,6 +1086,7 @@ export function ElectricalQuotesCashbookTab({
                 <select
                   value={debtMethod}
                   onChange={(e) => setDebtMethod(e.target.value as "cash" | "momo" | "bank")}
+                  disabled={isMigrationLocked}
                   className="inp"
                 >
                   <option value="cash">Cash</option>
@@ -990,10 +1098,15 @@ export function ElectricalQuotesCashbookTab({
                 type="text"
                 value={debtNote}
                 onChange={(e) => setDebtNote(e.target.value)}
+                disabled={isMigrationLocked}
                 placeholder="Note / Receipt ref (optional)"
                 className="inp w-full"
               />
-              <button type="submit" className="btn-success w-full py-2 text-xs">
+              <button
+                type="submit"
+                disabled={!selectedCreditBalance || isMigrationLocked}
+                className="btn-success w-full py-2 text-xs disabled:opacity-50"
+              >
                 Save Repayment
               </button>
             </form>
@@ -1011,6 +1124,7 @@ export function ElectricalQuotesCashbookTab({
               <select
                 value={expCategory}
                 onChange={(e) => setExpCategory(e.target.value)}
+                disabled={isMigrationLocked}
                 className="inp w-full"
               >
                 {expenseCategories.map((cat) => (
@@ -1023,6 +1137,7 @@ export function ElectricalQuotesCashbookTab({
                 type="text"
                 value={expDesc}
                 onChange={(e) => setExpDesc(e.target.value)}
+                disabled={isMigrationLocked}
                 placeholder="Description (e.g., ECG Prepaid, Dispatch Rider)"
                 className="inp w-full"
                 required
@@ -1033,11 +1148,16 @@ export function ElectricalQuotesCashbookTab({
                 min="0.01"
                 value={expAmount}
                 onChange={(e) => setExpAmount(e.target.value)}
+                disabled={isMigrationLocked}
                 placeholder="Amount (GH₵)"
                 className="inp w-full"
                 required
               />
-              <button type="submit" className="btn-primary w-full py-2 text-xs">
+              <button
+                type="submit"
+                disabled={isMigrationLocked}
+                className="btn-primary w-full py-2 text-xs disabled:opacity-50"
+              >
                 Save Expense
               </button>
             </form>
@@ -1056,6 +1176,7 @@ export function ElectricalQuotesCashbookTab({
                 type="text"
                 value={depBank}
                 onChange={(e) => setDepBank(e.target.value)}
+                disabled={isMigrationLocked}
                 placeholder="Bank / Merchant Account (e.g., GCB, Ecobank)"
                 className="inp w-full"
                 required
@@ -1064,6 +1185,7 @@ export function ElectricalQuotesCashbookTab({
                 type="text"
                 value={depRef}
                 onChange={(e) => setDepRef(e.target.value)}
+                disabled={isMigrationLocked}
                 placeholder="Deposit Slip / Transaction Ref"
                 className="inp w-full"
               />
@@ -1073,11 +1195,16 @@ export function ElectricalQuotesCashbookTab({
                 min="0.01"
                 value={depAmount}
                 onChange={(e) => setDepAmount(e.target.value)}
+                disabled={isMigrationLocked}
                 placeholder="Amount (GH₵)"
                 className="inp w-full"
                 required
               />
-              <button type="submit" className="btn-primary w-full py-2 text-xs">
+              <button
+                type="submit"
+                disabled={isMigrationLocked}
+                className="btn-primary w-full py-2 text-xs disabled:opacity-50"
+              >
                 Save Bank Deposit
               </button>
             </form>

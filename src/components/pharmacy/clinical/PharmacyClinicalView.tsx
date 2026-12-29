@@ -1,8 +1,9 @@
-import { memo, useMemo } from "react";
+import { memo, useMemo, useState } from "react";
 import { AlertOctagon, ClipboardList, FileText, ShieldAlert } from "lucide-react";
 import { fmt, fmtGHS, todayISO } from "../../../lib/helpers";
 import { getExpiryAlerts } from "../engine";
 import type { PharmacyDrug, PharmacySaleRecord } from "../types";
+import { RecordListControls } from "../../common/RecordListControls";
 
 interface PharmacyClinicalViewProps {
   drugs: PharmacyDrug[];
@@ -26,6 +27,11 @@ export const PharmacyClinicalView = memo(function PharmacyClinicalView({
   showToast,
 }: PharmacyClinicalViewProps) {
   const today = todayISO();
+  const [expiryPage, setExpiryPage] = useState(1);
+  const [expiryNewestFirst, setExpiryNewestFirst] = useState(true);
+  const [prescriptionPage, setPrescriptionPage] = useState(1);
+  const [prescriptionNewestFirst, setPrescriptionNewestFirst] = useState(true);
+  const pageSize = 10;
 
   const expiry = useMemo(() => getExpiryAlerts(drugs, today), [drugs, today]);
 
@@ -43,6 +49,22 @@ export const PharmacyClinicalView = memo(function PharmacyClinicalView({
       ),
     [sales],
   );
+  const orderedPrescriptionSales = useMemo(() => [...prescriptionSales].sort((a, b) => {
+    const timestamp = (sale: PharmacySaleRecord) => new Date(sale.createdAt || sale.date || 0).getTime() || 0;
+    const difference = timestamp(b) - timestamp(a);
+    return (prescriptionNewestFirst ? difference : -difference) || String(a.receiptNo).localeCompare(String(b.receiptNo));
+  }), [prescriptionSales, prescriptionNewestFirst]);
+  const prescriptionPageCount = Math.max(1, Math.ceil(orderedPrescriptionSales.length / pageSize));
+  const visiblePrescriptionSales = orderedPrescriptionSales.slice((Math.min(prescriptionPage, prescriptionPageCount) - 1) * pageSize, Math.min(prescriptionPage, prescriptionPageCount) * pageSize);
+  const expiryRows = useMemo(() => {
+    const rows = [...expiry.expired, ...expiry.within30Days, ...expiry.within90Days];
+    return rows.sort((a, b) => {
+      const difference = new Date(b.batch.receivedDate || 0).getTime() - new Date(a.batch.receivedDate || 0).getTime();
+      return (expiryNewestFirst ? difference : -difference) || a.batch.expiryDate.localeCompare(b.batch.expiryDate);
+    });
+  }, [expiry, expiryNewestFirst]);
+  const expiryPageCount = Math.max(1, Math.ceil(expiryRows.length / pageSize));
+  const visibleExpiryRows = expiryRows.slice((Math.min(expiryPage, expiryPageCount) - 1) * pageSize, Math.min(expiryPage, expiryPageCount) * pageSize);
 
   const handleQuarantineWriteOff = (drugId: string, batchId: string) => {
     if (isMigrationLocked) return;
@@ -111,8 +133,7 @@ export const PharmacyClinicalView = memo(function PharmacyClinicalView({
               </tr>
             </thead>
             <tbody>
-              {[...expiry.expired, ...expiry.within30Days, ...expiry.within90Days]
-                .length === 0 ? (
+              {expiryRows.length === 0 ? (
                 <tr>
                   <td
                     colSpan={5}
@@ -122,7 +143,7 @@ export const PharmacyClinicalView = memo(function PharmacyClinicalView({
                   </td>
                 </tr>
               ) : (
-                [...expiry.expired, ...expiry.within30Days, ...expiry.within90Days].map(
+                visibleExpiryRows.map(
                   ({ drug, batch, daysLeft }) => {
                     const isExpired = daysLeft <= 0;
                     return (
@@ -171,6 +192,14 @@ export const PharmacyClinicalView = memo(function PharmacyClinicalView({
             </tbody>
           </table>
         </div>
+        <RecordListControls
+          total={expiryRows.length}
+          page={Math.min(expiryPage, expiryPageCount)}
+          pageSize={pageSize}
+          onPageChange={setExpiryPage}
+          newestFirst={expiryNewestFirst}
+          onNewestFirstChange={setExpiryNewestFirst}
+        />
       </div>
 
       {/* POM & Controlled Prescription Register */}
@@ -188,6 +217,14 @@ export const PharmacyClinicalView = memo(function PharmacyClinicalView({
         </div>
 
         <div className="overflow-x-auto">
+          <RecordListControls
+            total={orderedPrescriptionSales.length}
+            page={Math.min(prescriptionPage, prescriptionPageCount)}
+            pageSize={pageSize}
+            onPageChange={setPrescriptionPage}
+            newestFirst={prescriptionNewestFirst}
+            onNewestFirstChange={setPrescriptionNewestFirst}
+          />
           <table className="w-full text-xs">
             <thead>
               <tr className="bg-[#EEF7F2] dark:bg-[#0B1713] text-left text-[#134E36] dark:text-emerald-200">
@@ -200,7 +237,7 @@ export const PharmacyClinicalView = memo(function PharmacyClinicalView({
               </tr>
             </thead>
             <tbody>
-              {prescriptionSales.length === 0 ? (
+              {orderedPrescriptionSales.length === 0 ? (
                 <tr>
                   <td
                     colSpan={6}
@@ -210,7 +247,7 @@ export const PharmacyClinicalView = memo(function PharmacyClinicalView({
                   </td>
                 </tr>
               ) : (
-                prescriptionSales.map((sale) => (
+                visiblePrescriptionSales.map((sale) => (
                   <tr
                     key={sale.id}
                     className="border-t border-[#E6F1EC] dark:border-[#1D362C]"

@@ -2,6 +2,7 @@ import {
   memo,
   useCallback,
   useMemo,
+  useRef,
   useState,
   type FormEvent,
   type KeyboardEvent,
@@ -16,6 +17,7 @@ import {
   roundMoney,
   roundQty,
   validateElectricalStock,
+  createElectricalDocumentNumber,
 } from "../engine";
 import type {
   ElectricalCartItem,
@@ -23,25 +25,34 @@ import type {
   ElectricalProduct,
   ElectricalQuote,
   ElectricalSale,
+  ElectricalSaleRecord,
   ElectricalUnitMode,
 } from "../types";
 
 interface ElectricalPosTabProps {
   products: ElectricalProduct[];
+  existingSales?: ElectricalSaleRecord[];
   categories: string[];
   taxRatePercent: number;
   cashierName: string;
+  branchId?: string;
   isMigrationLocked: boolean;
-  onCompleteSale: (sale: ElectricalSale, nextProducts: ElectricalProduct[]) => void;
+  onCompleteSale: (
+    sale: ElectricalSale,
+    nextProducts: ElectricalProduct[],
+    options?: { printReceipt?: boolean },
+  ) => boolean | void | Promise<boolean | void>;
   onSaveQuote: (quote: ElectricalQuote) => void;
   showToast?: (msg: string, tone?: "ok" | "warn") => void;
 }
 
 export const ElectricalPosTab = memo(function ElectricalPosTab({
   products,
+  existingSales = [],
   categories,
   taxRatePercent,
   cashierName,
+  branchId = "main",
   isMigrationLocked,
   onCompleteSale,
   onSaveQuote,
@@ -55,9 +66,12 @@ export const ElectricalPosTab = memo(function ElectricalPosTab({
   const [splitCash, setSplitCash] = useState("");
   const [splitMomo, setSplitMomo] = useState("");
   const [momoReference, setMomoReference] = useState("");
+  const [cashTendered, setCashTendered] = useState("");
   const [customerName, setCustomerName] = useState("");
   const [customerPhone, setCustomerPhone] = useState("");
   const [projectName, setProjectName] = useState("");
+  const checkoutLock = useRef(false);
+  const [checkoutPending, setCheckoutPending] = useState(false);
 
   const productsById = useMemo(
     () => new Map(products.map((p) => [p.id, p])),
@@ -82,53 +96,55 @@ export const ElectricalPosTab = memo(function ElectricalPosTab({
   const addToCart = useCallback(
     (product: ElectricalProduct, unitMode: ElectricalUnitMode = "base") => {
       const unitsPerPack = Math.max(1, Number(product.unitsPerPack) || 1);
+      if (product.requiresSerial && unitMode !== "base") {
+        showToast?.("Serialized items must be sold one base unit at a time.", "warn");
+        return;
+      }
       const multiplier = unitMode === "pack" ? unitsPerPack : 1;
-      const lineKey = `${product.id}:${unitMode}`;
+      const lineKey = product.requiresSerial ? `${product.id}:base:${uid()}` : `${product.id}:${unitMode}`;
+      const currentDemand = cart
+        .filter((item) => item.productId === product.id)
+        .reduce((sum, item) => sum + item.qty * item.multiplier, 0);
 
-      setCart((prev) => {
-        const currentDemand = prev
-          .filter((c) => c.productId === product.id)
-          .reduce((sum, c) => sum + c.qty * c.multiplier, 0);
+      if (roundQty(currentDemand + multiplier) > product.stockQty) {
+        showToast?.(
+          `Not enough stock for ${product.name} (${product.stockQty} ${product.baseUnit} left).`,
+          "warn",
+        );
+        return;
+      }
 
-        if (roundQty(currentDemand + multiplier) > product.stockQty) {
-          showToast?.(
-            `Not enough stock for ${product.name} (${product.stockQty} ${product.baseUnit} left).`,
-            "warn",
-          );
-          return prev;
-        }
+      const existing = product.requiresSerial ? undefined : cart.find((item) => item.lineKey === lineKey);
+      if (existing) {
+        setCart((prev) => prev.map((item) =>
+          item.lineKey === lineKey ? { ...item, qty: roundQty(item.qty + 1) } : item,
+        ));
+        return;
+      }
 
-        const existing = prev.find((c) => c.lineKey === lineKey);
-        if (existing) {
-          return prev.map((c) =>
-            c.lineKey === lineKey ? { ...c, qty: roundQty(c.qty + 1) } : c,
-          );
-        }
+      const unitLabel =
+        unitMode === "pack" && product.packName
+          ? `${product.packName} (${unitsPerPack} ${product.baseUnit})`
+          : product.baseUnit || "Piece";
 
-        const unitLabel =
-          unitMode === "pack" && product.packName
-            ? `${product.packName} (${unitsPerPack} ${product.baseUnit})`
-            : product.baseUnit || "Piece";
-
-        return [
-          ...prev,
-          {
-            lineKey,
-            productId: product.id,
-            name: product.name,
-            spec: product.spec,
-            unitMode,
-            unitLabel,
-            multiplier,
-            qty: 1,
-            unitPrice: resolveElectricalUnitPrice(product, unitMode),
-            costPerBaseUnit: Number(product.costPrice) || 0,
-            warrantyMonths: Number(product.warrantyMonths) || 0,
-          },
-        ];
-      });
+      setCart((prev) => [
+        ...prev,
+        {
+          lineKey,
+          productId: product.id,
+          name: product.name,
+          spec: product.spec,
+          unitMode,
+          unitLabel,
+          multiplier,
+          qty: 1,
+          unitPrice: resolveElectricalUnitPrice(product, unitMode),
+          costPerBaseUnit: Number(product.costPrice) || 0,
+          warrantyMonths: Number(product.warrantyMonths) || 0,
+        },
+      ]);
     },
-    [showToast],
+    [cart, showToast],
   );
 
   const handleSearchEnter = (e: KeyboardEvent<HTMLInputElement>) => {
@@ -154,28 +170,30 @@ export const ElectricalPosTab = memo(function ElectricalPosTab({
       return;
     }
 
-    setCart((prev) => {
-      const target = prev.find((c) => c.lineKey === lineKey);
-      if (!target) return prev;
-      const product = productsById.get(target.productId);
-      if (!product) return prev;
+    const target = cart.find((item) => item.lineKey === lineKey);
+    if (!target) return;
+    if (productsById.get(target.productId)?.requiresSerial && nextQty !== 1) {
+      showToast?.("Add one serialized unit per line and enter its serial number.", "warn");
+      return;
+    }
+    const product = productsById.get(target.productId);
+    if (!product) return;
 
-      const otherDemand = prev
-        .filter((c) => c.productId === target.productId && c.lineKey !== lineKey)
-        .reduce((sum, c) => sum + c.qty * c.multiplier, 0);
+    const otherDemand = cart
+      .filter((item) => item.productId === target.productId && item.lineKey !== lineKey)
+      .reduce((sum, item) => sum + item.qty * item.multiplier, 0);
 
-      if (roundQty(otherDemand + nextQty * target.multiplier) > product.stockQty) {
-        showToast?.(
-          `Only ${product.stockQty} ${product.baseUnit} left for ${product.name}.`,
-          "warn",
-        );
-        return prev;
-      }
-
-      return prev.map((c) =>
-        c.lineKey === lineKey ? { ...c, qty: nextQty } : c,
+    if (roundQty(otherDemand + nextQty * target.multiplier) > product.stockQty) {
+      showToast?.(
+        `Only ${product.stockQty} ${product.baseUnit} left for ${product.name}.`,
+        "warn",
       );
-    });
+      return;
+    }
+
+    setCart((prev) => prev.map((item) =>
+      item.lineKey === lineKey ? { ...item, qty: nextQty } : item,
+    ));
   };
 
   const updateLineSerial = (lineKey: string, serialNumber: string) => {
@@ -200,13 +218,15 @@ export const ElectricalPosTab = memo(function ElectricalPosTab({
     setSplitCash("");
     setSplitMomo("");
     setMomoReference("");
+    setCashTendered("");
     setCustomerName("");
     setCustomerPhone("");
     setProjectName("");
   };
 
-  const handleCheckout = (e: FormEvent) => {
+  const handleCheckout = async (e: FormEvent) => {
     e.preventDefault();
+    if (checkoutLock.current) return;
     if (isMigrationLocked) {
       showToast?.("Workspace is locked pending legacy migration.", "warn");
       return;
@@ -220,28 +240,59 @@ export const ElectricalPosTab = memo(function ElectricalPosTab({
 
     for (const item of cart) {
       const prod = productsById.get(item.productId);
-      if (prod?.requiresSerial && !item.serialNumber?.trim()) {
+      if (prod?.requiresSerial && (item.qty !== 1 || item.multiplier !== 1 || !item.serialNumber?.trim())) {
         showToast?.(`Serial number is required for ${item.name}.`, "warn");
         return;
       }
     }
+    const usedSerials = new Set(
+      existingSales
+        .filter((sale) => !sale.voided)
+        .flatMap((sale) => (sale.items || []).map((item) => item.serialNumber?.trim().toLowerCase()).filter(Boolean) as string[]),
+    );
+    const cartSerials = new Set<string>();
+    for (const item of cart) {
+      const serial = item.serialNumber?.trim().toLowerCase();
+      if (!serial) continue;
+      if (usedSerials.has(serial) || cartSerials.has(serial)) {
+        showToast?.(`Serial number ${item.serialNumber} has already been used. Check the item or serial entry.`, "warn");
+        return;
+      }
+      cartSerials.add(serial);
+    }
 
     let cashAmount = 0;
+    let recordedCashTendered: number | undefined;
+    let changeDue = 0;
     let momoAmount = 0;
     let balanceDue = 0;
 
     if (payMethod === "Cash") {
       cashAmount = totals.totalAmount;
+      recordedCashTendered = cashTendered.trim() ? roundMoney(Number(cashTendered)) : totals.totalAmount;
+      if (!Number.isFinite(recordedCashTendered) || recordedCashTendered < totals.totalAmount) {
+        showToast?.(`Cash received must be at least ${fmtGHS(totals.totalAmount)}.`, "warn");
+        return;
+      }
+      changeDue = roundMoney(recordedCashTendered - totals.totalAmount);
     } else if (payMethod === "Mobile Money") {
+      if (!momoReference.trim()) {
+        showToast?.("Enter the MoMo transaction reference for reconciliation.", "warn");
+        return;
+      }
       momoAmount = totals.totalAmount;
     } else if (payMethod === "Split") {
       cashAmount = roundMoney(Number(splitCash));
       momoAmount = roundMoney(Number(splitMomo));
-      if (Math.abs(cashAmount + momoAmount - totals.totalAmount) > 0.05) {
+      if (!Number.isFinite(cashAmount) || !Number.isFinite(momoAmount) || cashAmount < 0 || momoAmount < 0 || roundMoney(cashAmount + momoAmount) !== totals.totalAmount) {
         showToast?.(
           `Cash + MoMo (${fmtGHS(cashAmount + momoAmount)}) must equal ${fmtGHS(totals.totalAmount)}.`,
           "warn",
         );
+        return;
+      }
+      if (momoAmount > 0 && !momoReference.trim()) {
+        showToast?.("Enter the MoMo transaction reference for reconciliation.", "warn");
         return;
       }
     } else if (payMethod === "Credit") {
@@ -273,7 +324,7 @@ export const ElectricalPosTab = memo(function ElectricalPosTab({
 
     const sale: ElectricalSale = {
       id: uid(),
-      receiptNo: `EL-${Date.now().toString().slice(-6)}`,
+      receiptNo: createElectricalDocumentNumber("EL"),
       date: saleDate,
       createdAt: new Date().toISOString(),
       contractorName: customerName.trim() || undefined,
@@ -287,17 +338,32 @@ export const ElectricalPosTab = memo(function ElectricalPosTab({
       grossProfit: totals.grossProfit,
       method: payMethod,
       cashAmount,
+      cashTendered: recordedCashTendered,
+      changeDue,
       momoAmount,
       momoReference: momoReference.trim() || undefined,
       balanceDue,
       customerName: customerName.trim() || undefined,
       customerPhone: customerPhone.trim() || undefined,
       cashierName,
+      branchId,
     };
 
     const nextProducts = deductElectricalStock(products, saleItems);
-    onCompleteSale(sale, nextProducts);
-    clearForm();
+    const submitter = (e.nativeEvent as SubmitEvent).submitter;
+    const printReceipt =
+      !(submitter instanceof HTMLButtonElement) || submitter.dataset.printReceipt !== "false";
+    checkoutLock.current = true;
+    setCheckoutPending(true);
+    try {
+      const saved = await onCompleteSale(sale, nextProducts, { printReceipt });
+      if (saved !== false) clearForm();
+    } catch (error) {
+      showToast?.(error instanceof Error ? error.message : "Could not save this sale.", "warn");
+    } finally {
+      checkoutLock.current = false;
+      setCheckoutPending(false);
+    }
   };
 
   const handleCreateQuote = () => {
@@ -312,7 +378,7 @@ export const ElectricalPosTab = memo(function ElectricalPosTab({
     }
 
     const quoteDate = todayISO();
-    const quoteNo = `QT-${Date.now().toString().slice(-6)}`;
+    const quoteNo = createElectricalDocumentNumber("QT");
     const client = customerName.trim();
 
     const quote: ElectricalQuote = {
@@ -331,10 +397,12 @@ export const ElectricalPosTab = memo(function ElectricalPosTab({
       items: cart,
       subtotal: totals.subtotal,
       taxAmount: totals.taxAmount,
+      taxRatePercent,
       discount: totals.discount,
       totalAmount: totals.totalAmount,
       status: "open",
       createdBy: cashierName,
+      branchId,
     };
 
     onSaveQuote(quote);
@@ -370,6 +438,12 @@ export const ElectricalPosTab = memo(function ElectricalPosTab({
               </option>
             ))}
           </select>
+          {payMethod === "Cash" && (
+            <div className="grid grid-cols-2 gap-2">
+              <input type="number" min={totals.totalAmount} step="0.01" value={cashTendered} onChange={(e) => setCashTendered(e.target.value)} placeholder={`Cash received (min ${totals.totalAmount.toFixed(2)})`} className="inp" />
+              <div className="flex items-center rounded-lg bg-[#F7F8F5] px-3 text-xs font-semibold dark:bg-[#0B1417]">Change: {fmtGHS(Math.max(0, roundMoney((Number(cashTendered) || totals.totalAmount) - totals.totalAmount)))}</div>
+            </div>
+          )}
         </div>
 
         {filteredProducts.length === 0 ? (
@@ -502,9 +576,11 @@ export const ElectricalPosTab = memo(function ElectricalPosTab({
                     <div className="flex items-center gap-1 shrink-0">
                       <input
                         type="number"
-                        min="0.1"
-                        step="0.5"
+                        min={prod?.requiresSerial ? "1" : "0.001"}
+                        max={prod?.requiresSerial ? "1" : undefined}
+                        step={prod?.requiresSerial ? "1" : "0.001"}
                         value={item.qty}
+                        disabled={Boolean(prod?.requiresSerial)}
                         onChange={(e) =>
                           updateCartQty(item.lineKey, Number(e.target.value))
                         }
@@ -639,10 +715,10 @@ export const ElectricalPosTab = memo(function ElectricalPosTab({
             </div>
           </div>
 
-          <div className="grid grid-cols-2 gap-2">
+          <div className="grid grid-cols-1 gap-2 sm:grid-cols-3">
             <button
               type="button"
-              disabled={cart.length === 0 || isMigrationLocked}
+              disabled={cart.length === 0 || isMigrationLocked || checkoutPending}
               onClick={handleCreateQuote}
               className="rounded-lg border border-[#0B3B45] dark:border-[#6EE7B7] py-2 px-3 text-xs font-bold text-[#0B3B45] dark:text-[#6EE7B7] inline-flex items-center justify-center gap-1 disabled:opacity-40"
             >
@@ -650,10 +726,19 @@ export const ElectricalPosTab = memo(function ElectricalPosTab({
             </button>
             <button
               type="submit"
-              disabled={cart.length === 0 || isMigrationLocked}
-              className="btn-primary py-2 text-xs"
+              data-print-receipt="false"
+              disabled={cart.length === 0 || isMigrationLocked || checkoutPending}
+              className="rounded-lg border border-[#1C8C9E] py-2 px-2 text-xs font-bold text-[#0B3B45] dark:text-[#6EE7B7] disabled:opacity-40"
             >
-              Complete Sale
+              Save Sale
+            </button>
+            <button
+              type="submit"
+              data-print-receipt="true"
+              disabled={cart.length === 0 || isMigrationLocked || checkoutPending}
+              className="btn-primary py-2 px-2 text-xs"
+            >
+              Save &amp; Print
             </button>
           </div>
         </div>

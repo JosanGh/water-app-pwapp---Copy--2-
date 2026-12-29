@@ -10,6 +10,7 @@ export type ElectricalSettlementMethod = "cash" | "momo" | "bank";
 export type ElectricalTabId =
   | "pos"
   | "inventory"
+  | "stock"
   | "quotes"
   | "sales"
   | "cashbook"
@@ -33,6 +34,7 @@ export interface ElectricalProduct {
   warrantyMonths: number;
   requiresSerial?: boolean;
   stockQty: number; // always in base units
+  stockByBranch?: Record<string, number>;
   reorderLevel: number;
   supplier?: string;
 }
@@ -92,6 +94,8 @@ export interface ElectricalSale {
   method: ElectricalPaymentMethod;
   paymentMethod?: ElectricalPaymentMethod;
   cashAmount: number;
+  cashTendered?: number;
+  changeDue?: number;
   momoAmount: number;
   creditAmount?: number;
   momoReference?: string;
@@ -99,6 +103,7 @@ export interface ElectricalSale {
   customerName?: string;
   customerPhone?: string;
   cashierName: string;
+  branchId?: string;
   soldBy?: string;
   voided?: boolean;
   voidReason?: string;
@@ -123,12 +128,14 @@ export interface ElectricalQuote {
   projectRef?: string;
   items: ElectricalCartItem[];
   subtotal?: number;
+  taxRatePercent?: number;
   taxAmount?: number;
   discount: number;
   totalAmount: number;
   status: ElectricalQuoteStatus;
   convertedSaleId?: string;
   createdBy: string;
+  branchId?: string;
 }
 
 export interface ElectricalDebtPayment {
@@ -140,6 +147,9 @@ export interface ElectricalDebtPayment {
   method: ElectricalSettlementMethod;
   note?: string;
   receivedBy: string;
+  saleId?: string;
+  receiptNo?: string;
+  branchId?: string;
 }
 
 export interface ElectricalExpense {
@@ -150,6 +160,7 @@ export interface ElectricalExpense {
   description: string;
   amount: number;
   recordedBy: string;
+  branchId?: string;
 }
 
 export interface ElectricalBankDeposit {
@@ -160,4 +171,5 @@ export interface ElectricalBankDeposit {
   slipRef: string;
   amount: number;
   depositedBy: string;
+  branchId?: string;
 }

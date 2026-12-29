@@ -1,4 +1,4 @@
-import { memo, useMemo, useState, type FormEvent } from "react";
+import { memo, useMemo, useState, type FormEvent, type KeyboardEvent } from "react";
 import { Edit3, Package, Search, Trash2, X } from "lucide-react";
 import { fmt, fmtGHS, uid } from "../../../lib/helpers";
 import { roundMoney, roundQty } from "../engine";
@@ -68,11 +68,40 @@ export const ElectricalInventoryTab = memo(function ElectricalInventoryTab({
   const [restockQty, setRestockQty] = useState("");
   const [restockTotalCost, setRestockTotalCost] = useState("");
   const [restockSupplier, setRestockSupplier] = useState("");
+  const [restockCode, setRestockCode] = useState("");
 
   const selectedRestock = useMemo(
     () => products.find((p) => p.id === restockProductId) || null,
     [products, restockProductId],
   );
+
+  const handleRestockCodeScan = (event: KeyboardEvent<HTMLInputElement>) => {
+    if (event.key !== "Enter") return;
+    event.preventDefault();
+    const code = restockCode.trim().toLowerCase();
+    if (!code) return;
+    const product = products.find(
+      (item) =>
+        item.barcode?.trim().toLowerCase() === code ||
+        item.sku.trim().toLowerCase() === code,
+    );
+    if (!product) {
+      setEditingId("");
+      setForm({
+        ...EMPTY_FORM,
+        category: categories[0] || "Cables & Wiring",
+        barcode: restockCode.trim(),
+      });
+      showToast?.(
+        "New item form opened with the scanned code. Complete the item details, save, then enter the received stock.",
+        "ok",
+      );
+      return;
+    }
+    setRestockProductId(product.id);
+    setRestockMode("base");
+    setRestockCode("");
+  };
 
   const resetForm = () => {
     setForm({
@@ -125,32 +154,35 @@ export const ElectricalInventoryTab = memo(function ElectricalInventoryTab({
       return;
     }
 
-    onSaveProduct(
-      {
-        id: editingId || uid(),
-        name: cleanName,
-        sku: form.sku.trim() || `EL-${Date.now().toString().slice(-5)}`,
-        barcode: form.barcode.trim() || undefined,
-        brand: form.brand.trim() || undefined,
-        spec: form.spec.trim() || undefined,
-        category: form.category || categories[0] || "Cables & Wiring",
-        baseUnit: form.baseUnit.trim() || "Piece",
-        packName: form.packName.trim() || undefined,
-        unitsPerPack: Math.max(1, Number(form.unitsPerPack) || 1),
-        costPrice: Math.max(0, roundMoney(Number(form.costPrice))),
-        sellingPrice,
-        packPrice:
-          Number(form.packPrice) > 0
-            ? roundMoney(Number(form.packPrice))
-            : undefined,
-        warrantyMonths: Math.max(0, Math.floor(Number(form.warrantyMonths) || 0)),
-        requiresSerial: form.requiresSerial,
-        stockQty: Math.max(0, roundQty(Number(form.stockQty))),
-        reorderLevel: Math.max(0, roundQty(Number(form.reorderLevel))),
-        supplier: form.supplier.trim() || undefined,
-      },
-      Boolean(editingId),
-    );
+    const product: ElectricalProduct = {
+      id: editingId || uid(),
+      name: cleanName,
+      sku: form.sku.trim() || `EL-${Date.now().toString().slice(-5)}`,
+      barcode: form.barcode.trim() || undefined,
+      brand: form.brand.trim() || undefined,
+      spec: form.spec.trim() || undefined,
+      category: form.category || categories[0] || "Cables & Wiring",
+      baseUnit: form.baseUnit.trim() || "Piece",
+      packName: form.packName.trim() || undefined,
+      unitsPerPack: Math.max(1, Number(form.unitsPerPack) || 1),
+      costPrice: Math.max(0, roundMoney(Number(form.costPrice))),
+      sellingPrice,
+      packPrice:
+        Number(form.packPrice) > 0
+          ? roundMoney(Number(form.packPrice))
+          : undefined,
+      warrantyMonths: Math.max(0, Math.floor(Number(form.warrantyMonths) || 0)),
+      requiresSerial: form.requiresSerial,
+      stockQty: Math.max(0, roundQty(Number(form.stockQty))),
+      reorderLevel: Math.max(0, roundQty(Number(form.reorderLevel))),
+      supplier: form.supplier.trim() || undefined,
+    };
+    onSaveProduct(product, Boolean(editingId));
+    if (!editingId && restockCode.trim()) {
+      setRestockProductId(product.id);
+      setRestockMode("base");
+      setRestockCode("");
+    }
     resetForm();
   };
 
@@ -364,6 +396,14 @@ export const ElectricalInventoryTab = memo(function ElectricalInventoryTab({
           <p className="font-bold text-[#0B3B45] dark:text-gray-100 border-b dark:border-[#24363D] pb-2">
             Receive Coils &amp; Supplier Stock
           </p>
+          <input
+            value={restockCode}
+            onChange={(event) => setRestockCode(event.target.value)}
+            onKeyDown={handleRestockCodeScan}
+            placeholder="Scan product barcode / SKU"
+            className="inp"
+            aria-label="Scan barcode or SKU to select restock item"
+          />
           <select
             value={restockProductId}
             onChange={(e) => {

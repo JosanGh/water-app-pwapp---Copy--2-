@@ -1,4 +1,4 @@
-import { memo, useMemo, useState, type FormEvent } from "react";
+import { memo, useMemo, useState, type FormEvent, type KeyboardEvent } from "react";
 import {
   BadgeCheck,
   FileSignature,
@@ -12,6 +12,7 @@ import {
 import { fmt, fmtGHS, todayISO, uid } from "../../../lib/helpers";
 import {
   calculatePharmacyCartTotals,
+  findPharmacyDrugByCode,
   getDrugSellableStock,
   resolvePharmacyUnitPrice,
   roundMoney,
@@ -87,7 +88,8 @@ export const PharmacyPosView = memo(function PharmacyPosView({
         (d.brandName || "").toLowerCase().includes(q) ||
         (d.strength || "").toLowerCase().includes(q) ||
         d.sku.toLowerCase().includes(q) ||
-        (d.barcode || "").toLowerCase().includes(q)
+        (d.barcode || "").toLowerCase().includes(q) ||
+        (d.packBarcode || "").toLowerCase().includes(q)
       );
     });
   }, [drugs, search, selectedCategory]);
@@ -157,6 +159,20 @@ export const PharmacyPosView = memo(function PharmacyPosView({
         },
       ];
     });
+  };
+
+  const handleCodeScan = (event: KeyboardEvent<HTMLInputElement>) => {
+    if (event.key !== "Enter") return;
+    event.preventDefault();
+    const code = search.trim().toLowerCase();
+    if (!code) return;
+    const match = findPharmacyDrugByCode(drugs, code);
+    if (!match) {
+      showToast("No medicine matches that unit barcode, pack barcode, or SKU.", "warn");
+      return;
+    }
+    addToCart(match.drug, match.unitMode);
+    setSearch("");
   };
 
   const updateLine = (lineKey: string, patch: Partial<PharmacyCartItem>) => {
@@ -275,6 +291,7 @@ export const PharmacyPosView = memo(function PharmacyPosView({
                 type="search"
                 value={search}
                 onChange={(e) => setSearch(e.target.value)}
+                onKeyDown={handleCodeScan}
                 placeholder="Search generic, brand, strength or barcode..."
                 className="w-full rounded-xl border border-[#C8DDD3] dark:border-[#27463B] bg-[#F6FBF8] dark:bg-[#0B1713] pl-9 pr-3 py-2 text-sm text-[#102A20] dark:text-emerald-50 focus:outline-none focus:ring-2 focus:ring-[#1B6B4A]"
               />

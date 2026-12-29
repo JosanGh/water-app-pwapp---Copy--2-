@@ -17,12 +17,14 @@ export interface PharmacyBatch {
   costPerBaseUnit: number;
   supplier?: string;
   receivedDate: string;
+  stockByBranch?: Record<string, number>;
 }
 
 export interface PharmacyDrug {
   id: string;
   sku: string;
   barcode?: string;
+  packBarcode?: string;
   genericName: string; // e.g. "Amoxicillin"
   brandName?: string; // e.g. "Amoxil"
   strength?: string; // e.g. "500mg"
@@ -107,6 +109,7 @@ export interface PharmacySaleRecord {
   voidReason?: string;
   voidedBy?: string;
   voidedAt?: string;
+  branchId?: string;
 }
 
 export interface PharmacyDebtPayment {
@@ -120,6 +123,7 @@ export interface PharmacyDebtPayment {
   method: "Cash" | "MoMo" | "Bank";
   note?: string;
   recordedBy: string;
+  branchId?: string;
 }
 
 export interface PharmacyExpense {
@@ -131,6 +135,7 @@ export interface PharmacyExpense {
   amount: number;
   method: "Cash" | "MoMo" | "Bank";
   recordedBy: string;
+  branchId?: string;
 }
 
 export interface PharmacyBankDeposit {
@@ -141,4 +146,5 @@ export interface PharmacyBankDeposit {
   reference?: string;
   amount: number;
   recordedBy: string;
+  branchId?: string;
 }
