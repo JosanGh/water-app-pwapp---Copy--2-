@@ -75,6 +75,10 @@ export const SCHOOL_LEVEL_CATEGORIES = SCHOOL_CATEGORIES;
 
 export const SCHOOL_NAV_ITEMS = Object.freeze([
   { id: "school:overview", label: "Overview", icon: "LayoutDashboard" },
+  { id: "school:campuses", label: "Campuses", icon: "Building2", roles: ["owner", "manager"] },
+  { id: "school:payments", label: "Payments & Withdrawals", icon: "Landmark", roles: ["owner", "manager"] },
+  { id: "school:transfers", label: "Student & Teacher Transfers", icon: "ArrowLeftRight", roles: ["owner", "manager"] },
+  { id: "school:analytics", label: "Analytics & Reports", icon: "BarChart3", roles: ["owner", "manager", "teacher", "cashier"] },
   {
     id: "school:academics-group",
     label: "Academics",
@@ -83,6 +87,7 @@ export const SCHOOL_NAV_ITEMS = Object.freeze([
       { id: "school:classes", label: "Classes & Streams" },
       { id: "school:subjects", label: "Subjects & Weights" },
       { id: "school:timetable", label: "Timetable" },
+      { id: "school:academic-terms", label: "Academic Terms" },
       { id: "school:promotions", label: "Promotions & Rollover" },
     ],
   },
@@ -122,6 +127,7 @@ export const SCHOOL_NAV_ITEMS = Object.freeze([
     children: [
       { id: "school:fee-pos", label: "Fee POS & Receipts" },
       { id: "school:fee-structures", label: "Fee Structures" },
+      { id: "school:logistics", label: "Student Logistics & Supplies", roles: ["owner", "manager", "cashier"] },
       { id: "school:debtors", label: "Debtors & Arrears" },
       { id: "school:expenses", label: "School Expenses" },
     ],
@@ -132,17 +138,20 @@ export const SCHOOL_NAV_ITEMS = Object.freeze([
     icon: "Briefcase",
     children: [
       { id: "school:staff", label: "Staff Directory" },
+      { id: "school:staff-invitations", label: "Invite Staff", roles: ["owner"] },
       { id: "school:payroll", label: "Payroll Runs" },
     ],
   },
   { id: "school:portal", label: "Student Portal", icon: "UserCheck" },
   { id: "workspace:branches", label: "Sub-branches", icon: "Network", roles: ["owner"] },
   { id: "school:settings", label: "School Settings", icon: "Settings" },
+  { id: "audit", label: "Audit Log", icon: "ClipboardList", roles: ["owner"] },
 ]);
 
 
 export const CHURCH_NAV_ITEMS = Object.freeze([
   { id: "church:overview", label: "Dashboard", icon: "LayoutDashboard" },
+  { id: "workspace:payments", label: "Payments & Collections", icon: "Wallet" },
 
   {
     id: "church:membership-group",
@@ -221,6 +230,8 @@ export const CHURCH_NAV_ITEMS = Object.freeze([
       { id: "church:expenses", label: "Expenses" },
       { id: "church:financial-reports", label: "Financial Reports" },
       { id: "church:finance-accounts", label: "Finance Accounts" },
+      { id: "church:finance-transfers", label: "Account Transfers" },
+      { id: "church:finance-categories", label: "Categories and Funds" },
       { id: "church:finance-settings", label: "Finance Settings" },
     ],
   },
@@ -259,6 +270,8 @@ export const PRODUCTS = {
       { id: "pharmacy:inventory", label: "Drugs & Batches", roles: ["owner", "manager"] },
       { id: "pharmacy:clinical", label: "Expiry & Rx Register", roles: ["owner", "manager"] },
       { id: "pharmacy:cashbook", label: "Sales & Cashbook", roles: ["owner", "manager", "cashier"] },
+      { id: "pharmacy:reports", label: "Branch Report", roles: ["owner", "manager"] },
+      { id: "pharmacy:transfers", label: "Main Transfer Desk", roles: ["owner"] },
       { id: "pharmacy:settings", label: "Pharmacy Settings", roles: ["owner"] },
     ],
   },

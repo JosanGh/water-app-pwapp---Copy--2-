@@ -29,6 +29,7 @@ import { PharmacyCashbookView } from "./cashbook/PharmacyCashbookView";
 import { PharmacySettingsView } from "./settings/PharmacySettingsView";
 import { PharmacyReceiptModal } from "./receipts/PharmacyReceiptModal";
 import { supabase } from "../../lib/supabaseClient";
+import { BranchReportView, BranchTransferDesk, type BranchStockTransfer } from "../common/BranchOperations";
 
 const DEFAULT_PHARMACY_CATEGORIES = [
   "Antibiotics & Anti-infectives",
@@ -123,6 +124,8 @@ const SECTION_TITLES: Record<PharmacyTabId, { title: string; subtitle: string }>
     title: "Sales History, Credit & Cashbook",
     subtitle: "Dispensed receipts, patient credit repayments, expenses & bank deposits",
   },
+  reports: { title: "Branch Report", subtitle: "Branch stock position, dispensing performance and transfer history" },
+  transfers: { title: "Main Transfer Desk", subtitle: "Owner-only stock transfers between Main and pharmacy sub-branches" },
   settings: {
     title: "Pharmacy & Licensing Settings",
     subtitle: "Facility details, Pharmacy Council license, tax & receipt notice",
@@ -268,6 +271,87 @@ export function PharmacyDashboard({
       urgentExpiryCount: expiry.expired.length + expiry.within30Days.length,
     };
   }, [sales, drugs, today]);
+
+  const branches = (branchAccess || []).map((branch) => ({ id: branch.branch_id, name: branch.branch_name || branch.branch_id }));
+  const branchTransfers: BranchStockTransfer[] = Array.isArray(data?.branchStockTransfers)
+    ? data.branchStockTransfers.filter((transfer: BranchStockTransfer) =>
+        transfer?.fromBranchId === activeBranchId || transfer?.toBranchId === activeBranchId || isOwner,
+      )
+    : [];
+  const reportItems = drugs.map((drug) => {
+    const stockQty = (drug.batches || []).reduce((sum, batch) => sum + (Number(batch.qtyAvailable) || 0), 0);
+    const stockCost = (drug.batches || []).reduce((sum, batch) => sum + (Number(batch.qtyAvailable) || 0) * (Number(batch.costPerBaseUnit) || 0), 0);
+    return {
+      name: `${drug.genericName}${drug.strength ? ` ${drug.strength}` : ""}`,
+      stockQty,
+      costPrice: stockQty ? stockCost / stockQty : 0,
+      reorderLevel: Number(drug.reorderLevel) || 0,
+    };
+  });
+  const transferItems = catalogDrugs.flatMap((drug) => (drug.batches || []).map((batch) => ({
+    id: `${drug.id}::${batch.id}`,
+    productId: drug.id,
+    name: `${drug.genericName}${drug.strength ? ` ${drug.strength}` : ""}`,
+    unit: drug.baseUnit,
+    stockByBranch: batch.stockByBranch || { main: Number(batch.qtyAvailable) || 0 },
+    batchNumber: batch.batchNumber,
+    expiryDate: batch.expiryDate,
+  })));
+
+  const postBranchStockTransfer = (input: {
+    itemId: string; fromBranchId: string; toBranchId: string; quantity: number; reference?: string; notes?: string;
+  }) => {
+    if (!isOwner || activeBranchId !== "main" || !mutate || input.fromBranchId === input.toBranchId) return;
+    const [drugId, batchId] = input.itemId.split("::");
+    const drug = catalogDrugs.find((item) => item.id === drugId);
+    const batch = drug?.batches.find((item) => item.id === batchId);
+    const sourceStock = Number(batch?.stockByBranch?.[input.fromBranchId] ?? (input.fromBranchId === "main" ? batch?.qtyAvailable : 0)) || 0;
+    const quantity = Math.round(Number(input.quantity) * 1000) / 1000;
+    if (!drug || !batch || quantity <= 0 || quantity > sourceStock) {
+      showToast("Source batch stock is insufficient. Refresh and try again.", "warn");
+      return;
+    }
+    const branchName = (id: string) => branches.find((branch) => branch.id === id)?.name || id;
+    const transfer: BranchStockTransfer = {
+      id: globalThis.crypto?.randomUUID?.() || `bst-${Date.now()}`,
+      productId: drug.id,
+      productName: `${drug.genericName}${drug.strength ? ` ${drug.strength}` : ""}`,
+      quantity,
+      unit: drug.baseUnit,
+      fromBranchId: input.fromBranchId,
+      toBranchId: input.toBranchId,
+      fromBranchName: branchName(input.fromBranchId),
+      toBranchName: branchName(input.toBranchId),
+      batchNumber: batch.batchNumber,
+      reference: input.reference,
+      notes: input.notes,
+      createdAt: new Date().toISOString(),
+      createdByName: userName,
+    };
+    mutate((prev) => {
+      const sourceDrug = (prev.settings?.pharmacyDrugs || []).find((item: PharmacyDrug) => item.id === drugId);
+      const sourceBatch = sourceDrug?.batches?.find((item: any) => item.id === batchId);
+      if (!sourceBatch) return prev;
+      const balances = { ...(sourceBatch.stockByBranch || { main: Number(sourceBatch.qtyAvailable) || 0 }) };
+      if ((Number(balances[input.fromBranchId]) || 0) < quantity) return prev;
+      balances[input.fromBranchId] = Math.round(((Number(balances[input.fromBranchId]) || 0) - quantity) * 1000) / 1000;
+      balances[input.toBranchId] = Math.round(((Number(balances[input.toBranchId]) || 0) + quantity) * 1000) / 1000;
+      const nextDrugs = (prev.settings?.pharmacyDrugs || []).map((item: PharmacyDrug) => item.id !== drugId ? item : {
+        ...item,
+        batches: item.batches.map((entry) => entry.id !== batchId ? entry : {
+          ...entry,
+          qtyAvailable: Number(balances.main) || 0,
+          stockByBranch: balances,
+        }),
+      });
+      return {
+        ...prev,
+        settings: { ...prev.settings, pharmacyDrugs: nextDrugs },
+        branchStockTransfers: [transfer, ...(prev.branchStockTransfers || [])],
+      };
+    }, "Transferred Pharmacy Branch Stock", `${transfer.productName} · ${batch.batchNumber}: ${quantity} ${drug.baseUnit}, ${transfer.fromBranchName} to ${transfer.toBranchName}`);
+    showToast(`Transferred ${quantity} ${drug.baseUnit} of ${transfer.productName}.`);
+  };
 
   const handleCompleteSale = (sale: PharmacySaleRecord) => {
     if (!mutate) {
@@ -428,6 +512,21 @@ export function PharmacyDashboard({
       {branchAccess?.length === 0 && organization?.id ? <div role="alert" className="rounded-xl border border-amber-300 bg-amber-50 p-4 text-sm text-amber-900">No pharmacy branch is assigned to this account. Ask the pharmacy owner to assign a branch role.</div> : null}
 
       {/* Single Active Section Mounted in Isolated Error Boundary */}
+      {canAccessBranch && currentSection === "reports" && !isCashierOnly && (
+        <SectionBoundary key={`branch-report:${activeBranchId}`} sectionName="Branch Report">
+          <BranchReportView branchName={branches.find((branch) => branch.id === activeBranchId)?.name || "Pharmacy branch"} branchId={activeBranchId} items={reportItems} sales={sales} expenses={expenses} transfers={branchTransfers} />
+        </SectionBoundary>
+      )}
+
+      {currentSection === "transfers" && (!isOwner || activeBranchId !== "main") && (
+        <section role="alert" className="rounded-2xl border border-indigo-200 bg-indigo-50 p-5 text-sm text-indigo-950 dark:border-indigo-900 dark:bg-indigo-950/40 dark:text-indigo-100"><h2 className="font-bold">Main-only transfer desk</h2><p className="mt-1">Select Main as the active branch to post or review cross-branch stock transfers.</p></section>
+      )}
+      {canAccessBranch && currentSection === "transfers" && isOwner && activeBranchId === "main" && (
+        <SectionBoundary key="pharmacy-main-transfer-desk" sectionName="Main Transfer Desk">
+          <BranchTransferDesk branches={branches} items={transferItems} transfers={branchTransfers} locked={isMigrationLocked} onTransfer={postBranchStockTransfer} />
+        </SectionBoundary>
+      )}
+
       {canAccessBranch && currentSection === "pos" && (
         <SectionBoundary key="pos" sectionName="Dispensary & POS">
           <PharmacyPosView
@@ -438,6 +537,7 @@ export function PharmacyDashboard({
             isMigrationLocked={isMigrationLocked}
             onCompleteSale={handleCompleteSale}
             showToast={showToast}
+            organizationId={organization?.id}
           />
         </SectionBoundary>
       )}

@@ -43,6 +43,10 @@ import {
 
 import { createDefaultChurchState } from "./engine";
 import type { ChurchState } from "./types";
+import {
+  getUpcomingChurchActivities,
+  type UpcomingChurchActivity,
+} from "./services/churchActivities";
 
 interface Props {
   activePage: string;
@@ -87,6 +91,10 @@ export default function ChurchDashboard({
 
   const [summaryLoading, setSummaryLoading] = useState(true);
   const [summaryError, setSummaryError] = useState("");
+  const [upcomingActivities, setUpcomingActivities] = useState<UpcomingChurchActivity[]>([]);
+  const [upcomingActivityCount, setUpcomingActivityCount] = useState(0);
+  const [activitiesLoading, setActivitiesLoading] = useState(true);
+  const [activitiesError, setActivitiesError] = useState("");
 
   const churchState: ChurchState = useMemo(
     () => createDefaultChurchState(),
@@ -140,6 +148,36 @@ export default function ChurchDashboard({
     return () => {
       cancelled = true;
     };
+  }, [organization?.id]);
+
+  useEffect(() => {
+    let cancelled = false;
+    const loadUpcomingActivities = async () => {
+      if (!organization?.id) {
+        setUpcomingActivities([]);
+        setUpcomingActivityCount(0);
+        setActivitiesError("No Church organization is selected.");
+        setActivitiesLoading(false);
+        return;
+      }
+      setActivitiesLoading(true);
+      setActivitiesError("");
+      try {
+        const result = await getUpcomingChurchActivities(organization.id, 5);
+        if (cancelled) return;
+        setUpcomingActivities(result.activities);
+        setUpcomingActivityCount(result.totalCount);
+      } catch (error) {
+        if (cancelled) return;
+        setUpcomingActivities([]);
+        setUpcomingActivityCount(0);
+        setActivitiesError(error instanceof Error ? error.message : "Unable to load planned Church activities.");
+      } finally {
+        if (!cancelled) setActivitiesLoading(false);
+      }
+    };
+    void loadUpcomingActivities();
+    return () => { cancelled = true; };
   }, [organization?.id]);
 
   // Load actual dashboard statistics.
@@ -219,6 +257,10 @@ export default function ChurchDashboard({
             branchesError={branchesError}
             summaryLoading={summaryLoading}
             summaryError={summaryError}
+            upcomingActivities={upcomingActivities}
+            upcomingActivityCount={upcomingActivityCount}
+            activitiesLoading={activitiesLoading}
+            activitiesError={activitiesError}
             onNavigate={onNavigate}
           />
         );

@@ -1,6 +1,8 @@
 import React, { useCallback, useState, useEffect } from "react";
 import { PRODUCT_OPTIONS, getProduct } from "../../config/products";
 
+const SCHOOL_CATEGORIES = getProduct("school")?.categories ?? [];
+
 export function SubscriptionAdminPortal({ supabase, showToast }) {
   const [organizations, setOrganizations] = useState([]);
   const [loading, setLoading] = useState(true);
@@ -25,6 +27,11 @@ export function SubscriptionAdminPortal({ supabase, showToast }) {
     yearly: "",
     oneTime: "",
   });
+  const [schoolCategoryRows, setSchoolCategoryRows] = useState([]);
+  const [selectedSchoolCategory, setSelectedSchoolCategory] = useState("");
+  const [schoolCategoryDraft, setSchoolCategoryDraft] = useState({ monthly: "0", yearly: "0", oneTime: "0" });
+  const [schoolCategoryLoading, setSchoolCategoryLoading] = useState(false);
+  const [schoolCategoryBusy, setSchoolCategoryBusy] = useState(false);
   const [branchEntitlements, setBranchEntitlements] = useState([]);
   const [branchEntitlementsLoading, setBranchEntitlementsLoading] = useState(true);
   const [branchGrantTarget, setBranchGrantTarget] = useState("");
@@ -34,6 +41,10 @@ export function SubscriptionAdminPortal({ supabase, showToast }) {
   const [branchDiscountDraft, setBranchDiscountDraft] = useState("0");
   const [branchDiscountBusy, setBranchDiscountBusy] = useState(false);
   const [branchDiscountLoading, setBranchDiscountLoading] = useState(false);
+  const [paymentsAddonRows, setPaymentsAddonRows] = useState([]);
+  const [paymentsAddonDraft, setPaymentsAddonDraft] = useState({ monthly: "0", yearly: "0", oneTime: "0" });
+  const [paymentsAddonLoading, setPaymentsAddonLoading] = useState(false);
+  const [paymentsAddonBusy, setPaymentsAddonBusy] = useState(false);
 
   const notify = useCallback(
     (msg, tone) => {
@@ -89,9 +100,45 @@ export function SubscriptionAdminPortal({ supabase, showToast }) {
     }
   }, [notify, supabase]);
 
+  const fetchPaymentsAddonPricing = useCallback(async () => {
+    setPaymentsAddonLoading(true);
+    try {
+      const { data, error } = await supabase.rpc("admin_list_workspace_payments_addon_pricing");
+      if (error) throw error;
+      setPaymentsAddonRows(data || []);
+    } catch (error) {
+      notify(error.message || "Could not load Payments add-on pricing.", "warn");
+    } finally { setPaymentsAddonLoading(false); }
+  }, [notify, supabase]);
+
   useEffect(() => {
     fetchTenants();
   }, [fetchTenants]);
+
+  useEffect(() => { fetchPaymentsAddonPricing(); }, [fetchPaymentsAddonPricing]);
+
+  useEffect(() => {
+    const row = paymentsAddonRows.find((item) => item.product_id === selectedProductId);
+    setPaymentsAddonDraft({ monthly: String(row?.monthly_price ?? 0), yearly: String(row?.yearly_price ?? 0), oneTime: String(row?.one_time_price ?? 0) });
+  }, [paymentsAddonRows, selectedProductId]);
+
+  const savePaymentsAddonPricing = async (event) => {
+    event.preventDefault();
+    const prices = [paymentsAddonDraft.monthly, paymentsAddonDraft.yearly, paymentsAddonDraft.oneTime].map(Number);
+    if (!selectedProductId || prices.some((value) => !Number.isFinite(value) || value < 0)) {
+      notify("Enter valid non-negative Payments add-on prices.", "warn"); return;
+    }
+    setPaymentsAddonBusy(true);
+    try {
+      const { error } = await supabase.rpc("admin_save_workspace_payments_addon_pricing", {
+        p_product_id: selectedProductId, p_monthly_price: prices[0], p_yearly_price: prices[1], p_one_time_price: prices[2],
+      });
+      if (error) throw error;
+      await fetchPaymentsAddonPricing();
+      notify(`Payments access pricing saved for ${getProduct(selectedProductId)?.name || selectedProductId}.`);
+    } catch (error) { notify(error.message || "Could not save Payments add-on pricing.", "warn"); }
+    finally { setPaymentsAddonBusy(false); }
+  };
 
   useEffect(() => {
     fetchPricing();
@@ -111,6 +158,44 @@ export function SubscriptionAdminPortal({ supabase, showToast }) {
       oneTime: row ? String(row.one_time_price ?? 0) : "0",
     });
   }, [pricingRows, selectedProductId]);
+
+  useEffect(() => {
+    if (!selectedSchoolCategory && SCHOOL_CATEGORIES[0]) setSelectedSchoolCategory(SCHOOL_CATEGORIES[0].id);
+  }, [selectedSchoolCategory]);
+  const fetchSchoolCategoryPrices = useCallback(async () => {
+    if (selectedProductId !== "school") return;
+    setSchoolCategoryLoading(true);
+    try {
+      const { data, error } = await supabase.rpc("admin_list_school_subscription_category_pricing");
+      if (error) throw error;
+      setSchoolCategoryRows(data || []);
+    } catch (error) {
+      notify(error.message || "Could not load School category prices.", "warn");
+    } finally { setSchoolCategoryLoading(false); }
+  }, [notify, selectedProductId, supabase]);
+  useEffect(() => { fetchSchoolCategoryPrices(); }, [fetchSchoolCategoryPrices]);
+  useEffect(() => {
+    const row = schoolCategoryRows.find((item) => item.school_level_category === selectedSchoolCategory);
+    setSchoolCategoryDraft({ monthly: String(row?.monthly_price ?? ""), yearly: String(row?.yearly_price ?? ""), oneTime: String(row?.one_time_price ?? "") });
+  }, [schoolCategoryRows, selectedSchoolCategory]);
+  const saveSchoolCategoryPrice = async (event) => {
+    event.preventDefault();
+    const prices = [schoolCategoryDraft.monthly, schoolCategoryDraft.yearly, schoolCategoryDraft.oneTime].map(Number);
+    if (prices.some((price) => !Number.isFinite(price) || price < 0) || !selectedSchoolCategory) {
+      notify("Enter valid non-negative category prices.", "warn"); return;
+    }
+    setSchoolCategoryBusy(true);
+    try {
+      const { error } = await supabase.rpc("admin_save_school_subscription_category_pricing", {
+        p_school_level_category: selectedSchoolCategory,
+        p_monthly_price: prices[0], p_yearly_price: prices[1], p_one_time_price: prices[2],
+      });
+      if (error) throw error;
+      notify("School category prices saved.");
+      await fetchSchoolCategoryPrices();
+    } catch (error) { notify(error.message || "Could not save School category prices.", "warn"); }
+    finally { setSchoolCategoryBusy(false); }
+  };
 
   useEffect(() => {
     let active = true;
@@ -398,6 +483,24 @@ export function SubscriptionAdminPortal({ supabase, showToast }) {
             {pricingBusy ? "Saving…" : "Save Workspace Prices"}
           </button>
         </div>
+      </form>
+
+      {selectedProductId === "school" && <form onSubmit={saveSchoolCategoryPrice} className="space-y-4 rounded-2xl border border-[#EDEFEA] bg-white p-5 shadow-sm dark:border-[#263A42] dark:bg-[#18262C]">
+        <div><h3 className="text-sm font-bold text-[#0B3B45] dark:text-cyan-200">School category subscription pricing</h3><p className="mt-1 text-xs text-gray-500 dark:text-gray-400">Set a different monthly, yearly or lifetime amount for each school category. Categories without an override use the School workspace base price.</p></div>
+        <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-4">
+          <label className="text-[11px] font-semibold text-[#5B6B68] dark:text-gray-300">School category<select value={selectedSchoolCategory} onChange={(event) => setSelectedSchoolCategory(event.target.value)} className="inp mt-1 w-full" disabled={schoolCategoryLoading || schoolCategoryBusy}>{schoolCategories.map((category) => <option key={category.id} value={category.id}>{category.label}</option>)}</select></label>
+          {[["monthly", "Monthly · GHS"], ["yearly", "Yearly · GHS"], ["oneTime", "Lifetime · GHS"]].map(([key, label]) => <label key={key} className="text-[11px] font-semibold text-[#5B6B68] dark:text-gray-300">{label}<input type="number" min="0" step="0.01" value={schoolCategoryDraft[key]} onChange={(event) => setSchoolCategoryDraft((previous) => ({ ...previous, [key]: event.target.value }))} className="inp mt-1 w-full" disabled={schoolCategoryLoading || schoolCategoryBusy} required /></label>)}
+        </div>
+        <div className="flex justify-end"><button type="submit" disabled={schoolCategoryLoading || schoolCategoryBusy || !selectedSchoolCategory} className="rounded-lg bg-[#0B3B45] px-4 py-2 text-xs font-semibold text-white disabled:opacity-50">{schoolCategoryBusy ? "Saving…" : "Save Category Prices"}</button></div>
+      </form>}
+
+      <form onSubmit={savePaymentsAddonPricing} className="space-y-4 rounded-2xl border border-cyan-200 bg-cyan-50/50 p-5 shadow-sm dark:border-cyan-900 dark:bg-cyan-950/20">
+        <div><h3 className="text-sm font-bold text-[#0B3B45] dark:text-cyan-200">Payments & Collections feature pricing</h3><p className="mt-1 text-xs text-gray-600 dark:text-gray-400">Set separate access prices for this workspace’s Paystack Payments page. A zero price hides that plan. Access is granted only after server verification of Paystack payment.</p></div>
+        <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-4">
+          <label className="text-[11px] font-semibold text-[#5B6B68] dark:text-gray-300">Workspace<select value={selectedProductId} onChange={(event) => setSelectedProductId(event.target.value)} className="inp mt-1 w-full" disabled={paymentsAddonLoading || paymentsAddonBusy}>{PRODUCT_OPTIONS.map((product) => <option key={product.id} value={product.id}>{product.name}</option>)}</select></label>
+          {[["monthly", "Monthly · GHS"], ["yearly", "Yearly · GHS"], ["oneTime", "Lifetime · GHS"]].map(([key, label]) => <label key={key} className="text-[11px] font-semibold text-[#5B6B68] dark:text-gray-300">{label}<input type="number" min="0" step="0.01" required value={paymentsAddonDraft[key]} onChange={(event) => setPaymentsAddonDraft((previous) => ({ ...previous, [key]: event.target.value }))} className="inp mt-1 w-full" disabled={paymentsAddonLoading || paymentsAddonBusy}/></label>)}
+        </div>
+        <div className="flex justify-end"><button type="submit" disabled={paymentsAddonLoading || paymentsAddonBusy || !selectedProductId} className="rounded-lg bg-cyan-800 px-4 py-2 text-xs font-semibold text-white disabled:opacity-50">{paymentsAddonBusy ? "Saving…" : "Save Payments access prices"}</button></div>
       </form>
 
       <form

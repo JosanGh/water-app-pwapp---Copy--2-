@@ -19,6 +19,7 @@ import type {
   StudentRecord,
   StudentStatus,
 } from "../types";
+import { createAccessCode, readSchoolImage } from "../imageTools";
 
 export interface StudentsDirectoryViewProps {
   schoolCategory: SchoolCategoryId;
@@ -37,6 +38,9 @@ export interface StudentsDirectoryViewProps {
   ) => void;
   onOpenStudentPortal: (studentId: string) => void;
   onNavigateToAdmissions?: () => void;
+  schoolName: string;
+  schoolLogo?: string;
+  idCardAccentColor?: string;
 }
 
 export default function StudentsDirectoryView({
@@ -53,6 +57,9 @@ export default function StudentsDirectoryView({
   onUpdateStudent,
   onOpenStudentPortal,
   onNavigateToAdmissions,
+  schoolName,
+  schoolLogo,
+  idCardAccentColor = "#0e7490",
 }: StudentsDirectoryViewProps) {
   const canManage = ["owner", "manager", "cashier"].includes(userRole);
 
@@ -61,6 +68,9 @@ export default function StudentsDirectoryView({
   const [statusFilter, setStatusFilter] = useState<StudentStatus | "all">(
     "active",
   );
+  const [selectedCardId, setSelectedCardId] = useState<string | null>(null);
+  const [revealedCodeId, setRevealedCodeId] = useState<string | null>(null);
+  const canRecoverCodes = userRole === "owner" || userRole === "manager";
 
   const classMap = useMemo(
     () => new Map(classes.map((c) => [c.id, c])),
@@ -100,6 +110,7 @@ export default function StudentsDirectoryView({
     const converted = convertFromGhs(amountGhs, displayCurrency, currencies);
     return formatCurrencyAmount(converted, displayCurrency, currencies);
   };
+  const selectedCard = students.find((student) => student.id === selectedCardId);
 
   return (
     <div className="space-y-5">
@@ -198,9 +209,13 @@ export default function StudentsDirectoryView({
                     {stu.admissionNumber}
                   </td>
                   <td className="p-3">
-                    <div className="font-medium">{stu.fullName}</div>
+                    <div className="flex items-center gap-2.5">
+                      {stu.photoDataUrl ? <img src={stu.photoDataUrl} alt="" className="h-10 w-10 rounded-full border object-cover" /> : <div className="flex h-10 w-10 items-center justify-center rounded-full bg-cyan-50 text-xs font-bold text-cyan-800 dark:bg-cyan-950">{stu.fullName.split(/\s+/).slice(0, 2).map((part) => part[0]).join("").toUpperCase()}</div>}
+                      <div><div className="font-medium">{stu.fullName}</div>
                     <div className="text-xs opacity-70 capitalize">
                       {stu.gender} • {stu.boardingStatus}
+                      </div>
+                    </div>
                     </div>
                   </td>
                   <td className="p-3">
@@ -258,13 +273,13 @@ export default function StudentsDirectoryView({
                     </div>
                   </td>
                   <td className="p-3 text-right">
-                    <button
-                      type="button"
-                      onClick={() => onOpenStudentPortal(stu.id)}
-                      className="rounded border px-2.5 py-1 text-xs font-medium hover:bg-slate-100 dark:border-slate-700 dark:hover:bg-slate-800"
-                    >
-                      Open Portal
-                    </button>
+                    <div className="flex flex-wrap justify-end gap-1.5">
+                      {canManage && <label className="cursor-pointer rounded border px-2.5 py-1 text-xs font-medium dark:border-slate-700">{stu.photoDataUrl ? "Change photo" : "Upload photo"}<input type="file" accept="image/*" className="hidden" onChange={async (event) => { const input = event.currentTarget; const file = input.files?.[0]; if (!file) return; try { onUpdateStudent(stu.id, { photoDataUrl: await readSchoolImage(file) }); } catch (error) { window.alert(error instanceof Error ? error.message : "Could not load photo."); } finally { input.value = ""; } }} /></label>}
+                      <button type="button" onClick={() => setSelectedCardId(stu.id)} className="rounded border px-2.5 py-1 text-xs font-medium dark:border-slate-700">ID card</button>
+                      {canRecoverCodes && stu.portalEnabled && <button type="button" onClick={() => setRevealedCodeId(revealedCodeId === stu.id ? null : stu.id)} className="rounded border px-2.5 py-1 text-xs font-medium dark:border-slate-700">{revealedCodeId === stu.id ? "Hide code" : "Recover code"}</button>}
+                      <button type="button" onClick={() => onOpenStudentPortal(stu.id)} className="rounded border px-2.5 py-1 text-xs font-medium hover:bg-slate-100 dark:border-slate-700 dark:hover:bg-slate-800">Open Portal</button>
+                    </div>
+                    {revealedCodeId === stu.id && <div className="mt-2 text-right text-xs"><span className="font-mono font-semibold">{stu.portalPinOrCode || "No access code set"}</span>{canRecoverCodes && <button type="button" onClick={() => { try { onUpdateStudent(stu.id, { portalPinOrCode: createAccessCode() }); } catch (error) { window.alert(error instanceof Error ? error.message : "Could not generate code."); } }} className="ml-2 underline">Reset code</button>}</div>}
                   </td>
                 </tr>
               );
@@ -280,6 +295,7 @@ export default function StudentsDirectoryView({
           </tbody>
         </table>
       </div>
+      {selectedCard && <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/60 p-4" role="dialog" aria-modal="true" aria-label={`${selectedCard.fullName} student ID card`}><div className="w-full max-w-lg rounded-2xl bg-white p-5 shadow-2xl dark:bg-slate-900"><div className="mb-4 flex items-center justify-between"><h3 className="font-semibold">Student ID card preview</h3><button type="button" onClick={() => setSelectedCardId(null)} className="rounded border px-3 py-1 text-sm">Close</button></div><div id="school-student-id-card" className="mx-auto max-w-md rounded-2xl border-2 bg-white p-4 text-slate-900 shadow-sm" style={{ borderColor: idCardAccentColor }}><div className="flex items-center gap-3 border-b pb-3" style={{ borderColor: idCardAccentColor }}><div className="flex h-12 w-12 items-center justify-center overflow-hidden rounded-full bg-slate-100">{schoolLogo ? <img src={schoolLogo} alt="School crest" className="h-full w-full object-contain" /> : <span className="text-xl">🎓</span>}</div><div className="min-w-0"><div className="truncate text-lg font-extrabold">{schoolName}</div><div className="text-[10px] font-bold uppercase tracking-[0.2em]" style={{ color: idCardAccentColor }}>Student identification</div></div></div><div className="flex items-center gap-4 py-4"><div className="h-28 w-24 shrink-0 overflow-hidden rounded-xl border bg-slate-100">{selectedCard.photoDataUrl ? <img src={selectedCard.photoDataUrl} alt={selectedCard.fullName} className="h-full w-full object-cover" /> : <div className="flex h-full items-center justify-center text-xs text-slate-500">Photo</div>}</div><div className="min-w-0 space-y-1.5 text-sm"><div className="text-lg font-bold">{selectedCard.fullName}</div><div><b>Admission:</b> {selectedCard.admissionNumber}</div><div><b>Class:</b> {classMap.get(selectedCard.classId)?.name || "Unassigned"}</div><div><b>Status:</b> {selectedCard.status}</div></div></div><div className="border-t pt-2 text-center text-[10px] font-semibold uppercase tracking-widest" style={{ borderColor: idCardAccentColor }}>Authorized school identification</div></div><div className="mt-4 flex justify-end gap-2"><button type="button" onClick={() => window.print()} className="rounded-lg px-4 py-2 text-sm font-semibold text-white" style={{ backgroundColor: idCardAccentColor }}>Print ID card</button></div><p className="mt-2 text-center text-[11px] opacity-60">Use your browser’s print dialog to save or print this card.</p></div></div>}
     </div>
   );
 }

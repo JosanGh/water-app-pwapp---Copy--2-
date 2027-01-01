@@ -2,6 +2,7 @@ export type ElectricalUnitMode = "base" | "pack" | "coil";
 export type ElectricalPaymentMethod =
   | "Cash"
   | "Mobile Money"
+  | "Paystack MoMo"
   | "Split"
   | "Credit";
 
@@ -14,6 +15,8 @@ export type ElectricalTabId =
   | "quotes"
   | "sales"
   | "cashbook"
+  | "reports"
+  | "transfers"
   | "settings";
 
 export interface ElectricalProduct {

@@ -1,7 +1,9 @@
 import {
   memo,
   useCallback,
+  useEffect,
   useMemo,
+  useRef,
   useState,
   type FormEvent,
   type KeyboardEvent,
@@ -24,6 +26,8 @@ import type {
   SupermarketShift,
   TaxRatesConfig,
 } from "../types";
+import PaystackMomoTender from "../../payout/PaystackMomoTender";
+import { useWorkspacePaymentsAccess } from "../../payout/useWorkspacePaymentsAccess";
 
 interface PosRegisterTabProps {
   products: SupermarketProduct[];
@@ -37,6 +41,7 @@ interface PosRegisterTabProps {
   onCloseShift: (countedCash: number, countedMomo: number, notes?: string) => void;
   onCompleteSale: (sale: SupermarketSale) => void;
   showToast?: (msg: string, tone?: "ok" | "warn") => void;
+  organizationId?: string;
 }
 
 export const PosRegisterTab = memo(function PosRegisterTab({
@@ -51,6 +56,7 @@ export const PosRegisterTab = memo(function PosRegisterTab({
   onCloseShift,
   onCompleteSale,
   showToast,
+  organizationId,
 }: PosRegisterTabProps) {
   const [search, setSearch] = useState("");
   const [category, setCategory] = useState("all");
@@ -68,6 +74,9 @@ export const PosRegisterTab = memo(function PosRegisterTab({
   const [countedCash, setCountedCash] = useState("");
   const [countedMomo, setCountedMomo] = useState("");
   const [closeNotes, setCloseNotes] = useState("");
+  const [paystackMomoReference, setPaystackMomoReference] = useState("");
+  const checkoutFormRef = useRef<HTMLFormElement>(null);
+  const { active: paymentsActive } = useWorkspacePaymentsAccess(organizationId, "supermarket");
 
   const productsById = useMemo(
     () => new Map(products.map((p) => [p.id, p])),
@@ -202,6 +211,8 @@ export const PosRegisterTab = memo(function PosRegisterTab({
     () => calculateCartTotals(cart, Number(discountInput) || 0, taxConfig),
     [cart, discountInput, taxConfig],
   );
+  useEffect(() => { setPaystackMomoReference(""); }, [cart, totals.totalAmount]);
+  useEffect(() => { if (payMethod !== "Paystack MoMo") setPaystackMomoReference(""); }, [payMethod]);
 
   const computedChange = useMemo(() => {
     if (payMethod !== "Cash") return 0;
@@ -241,7 +252,11 @@ export const PosRegisterTab = memo(function PosRegisterTab({
         tenderedValue > totals.totalAmount
           ? roundMoney(tenderedValue - totals.totalAmount)
           : 0;
-    } else if (payMethod === "Mobile Money") {
+    } else if (payMethod === "Mobile Money" || payMethod === "Paystack MoMo") {
+      if (payMethod === "Paystack MoMo" && !paystackMomoReference) {
+        showToast?.("Verify the Paystack MoMo payment before recording this sale.", "warn");
+        return;
+      }
       momoAmount = totals.totalAmount;
     } else if (payMethod === "Split") {
       cashAmount = roundMoney(Number(splitCash));
@@ -294,10 +309,10 @@ export const PosRegisterTab = memo(function PosRegisterTab({
       totalAmount: totals.totalAmount,
       costOfGoods: totals.costOfGoods,
       grossProfit: totals.grossProfit,
-      method: payMethod,
+      method: payMethod === "Paystack MoMo" ? "Mobile Money" : payMethod,
       cashAmount,
       momoAmount,
-      momoReference: momoReference.trim() || undefined,
+      momoReference: (payMethod === "Paystack MoMo" ? paystackMomoReference : momoReference.trim()) || undefined,
       amountTendered: tenderedValue > 0 ? tenderedValue : undefined,
       changeDue: changeDueValue > 0 ? changeDueValue : undefined,
       balanceDue,
@@ -314,6 +329,7 @@ export const PosRegisterTab = memo(function PosRegisterTab({
     setSplitCash("");
     setSplitMomo("");
     setMomoReference("");
+    setPaystackMomoReference("");
     setCustomerName("");
     setCustomerPhone("");
   };
@@ -511,6 +527,7 @@ export const PosRegisterTab = memo(function PosRegisterTab({
 
         {/* Basket & Checkout */}
         <form
+          ref={checkoutFormRef}
           onSubmit={handleCheckout}
           className="bg-white dark:bg-[#132025] p-4 rounded-2xl border border-[#DDE3DA] dark:border-[#24363D] space-y-3 flex flex-col"
         >
@@ -602,6 +619,7 @@ export const PosRegisterTab = memo(function PosRegisterTab({
                 >
                   <option value="Cash">Cash</option>
                   <option value="Mobile Money">Mobile Money</option>
+                  {paymentsActive && <option value="Paystack MoMo">Paystack MoMo</option>}
                   <option value="Split">Split (Cash + MoMo)</option>
                   <option value="Credit">Customer Credit</option>
                 </select>
@@ -626,6 +644,7 @@ export const PosRegisterTab = memo(function PosRegisterTab({
               </div>
             )}
 
+            {payMethod === "Paystack MoMo" && <PaystackMomoTender key={`${totals.totalAmount}:${cart.length}`} active={paymentsActive} organizationId={organizationId || ""} productId="supermarket" amountGhs={totals.totalAmount} description="Supermarket POS sale" onVerified={(reference: string) => { setPaystackMomoReference(reference); window.setTimeout(() => checkoutFormRef.current?.requestSubmit(), 0); }} />}
             {(payMethod === "Mobile Money" || payMethod === "Split") && (
               <input
                 value={momoReference}

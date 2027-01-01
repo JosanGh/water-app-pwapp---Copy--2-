@@ -101,7 +101,7 @@ async function initializePayment(
   user: { email?: string; email_confirmed_at?: string | null },
   payload: Record<string, unknown>,
 ) {
-  const { organizationId, productId, planType } = payload;
+  const { organizationId, productId, planType, schoolLevelCategory } = payload;
   if (
     typeof organizationId !== "string" ||
     typeof productId !== "string" ||
@@ -122,15 +122,23 @@ async function initializePayment(
     byte.toString(16).padStart(2, "0")
   ).join("")}`;
 
-  const { data: attemptData, error: attemptError } = await userClient.rpc(
-    "create_workspace_subscription_payment_attempt",
-    {
+  const rpcName = productId === "school" && typeof schoolLevelCategory === "string"
+    ? "create_school_category_subscription_payment_attempt"
+    : "create_workspace_subscription_payment_attempt";
+  const rpcArgs = rpcName === "create_school_category_subscription_payment_attempt"
+    ? {
+      p_organization_id: organizationId,
+      p_school_level_category: schoolLevelCategory,
+      p_plan_type: planType,
+      p_reference: reference,
+    }
+    : {
       p_organization_id: organizationId,
       p_product_id: productId,
       p_plan_type: planType,
       p_reference: reference,
-    },
-  );
+    };
+  const { data: attemptData, error: attemptError } = await userClient.rpc(rpcName, rpcArgs);
   if (attemptError) return respond(400, { error: attemptError.message });
 
   const attempt = Array.isArray(attemptData) ? attemptData[0] : attemptData;
@@ -253,6 +261,70 @@ async function initializeBranchAddonPayment(
     return respond(502, { error: result?.message || "Paystack could not start branch add-on checkout." });
   }
   return respond(200, { authorizationUrl: result.data.authorization_url, reference: attempt.reference });
+}
+
+async function initializePaymentsAddonPayment(
+  token: string,
+  user: { id: string; email?: string; email_confirmed_at?: string | null },
+  payload: Record<string, unknown>,
+) {
+  const { organizationId, productId, planType } = payload;
+  if (typeof organizationId !== "string" || typeof productId !== "string" || !["monthly", "yearly", "one-time"].includes(String(planType))) {
+    return respond(400, { error: "Choose a workspace and valid Payments plan." });
+  }
+  if (!user.email || !user.email_confirmed_at) return respond(400, { error: "A verified account email is required." });
+  const client = getUserClient(token);
+  const randomBytes = new Uint8Array(20);
+  crypto.getRandomValues(randomBytes);
+  const reference = `pa_${Array.from(randomBytes, (byte) => byte.toString(16).padStart(2, "0")).join("")}`;
+  const { data, error } = await client.rpc("create_workspace_payments_addon_attempt", {
+    p_organization_id: organizationId, p_product_id: productId, p_plan_type: planType, p_reference: reference,
+  });
+  if (error) return respond(400, { error: error.message });
+  const attempt = Array.isArray(data) ? data[0] : data;
+  const amount = Number(attempt?.amount_minor);
+  if (!attempt?.reference || !Number.isSafeInteger(amount) || amount <= 0) return respond(500, { error: "Could not prepare the Payments access amount." });
+  const gatewayResponse = await fetch("https://api.paystack.co/transaction/initialize", {
+    method: "POST",
+    headers: { Authorization: `Bearer ${getPaystackSecret()}`, "Content-Type": "application/json" },
+    body: JSON.stringify({ email: user.email, amount, currency: attempt.currency, reference: attempt.reference,
+      callback_url: new URL("/?subscription_payment=1&payment_kind=workspace_payments", getCallbackUrl()).toString(),
+      metadata: { organization_id: organizationId, product_id: productId, payment_type: "workspace_payments_addon", plan_type: planType } }),
+  });
+  const result = await gatewayResponse.json().catch(() => null);
+  if (!gatewayResponse.ok || result?.status !== true || typeof result?.data?.authorization_url !== "string") {
+    return respond(502, { error: result?.message || "Paystack could not start Payments access checkout." });
+  }
+  return respond(200, { authorizationUrl: result.data.authorization_url, reference: attempt.reference });
+}
+
+async function verifyPaymentsAddonPayment(user: { id: string; email?: string; email_confirmed_at?: string | null }, payload: Record<string, unknown>) {
+  const reference = typeof payload.reference === "string" ? payload.reference.trim() : "";
+  if (!/^pa_[A-Za-z0-9_-]{16,100}$/.test(reference)) return respond(400, { error: "A valid Payments access reference is required." });
+  if (!user.email || !user.email_confirmed_at) return respond(403, { error: "Verify your account email before checking payment." });
+  const client = getAdminClient();
+  const { data: attempt, error } = await client.from("workspace_payments_addon_attempts")
+    .select("reference,organization_id,product_id,user_id,amount_minor,currency,status,gateway_transaction_id")
+    .eq("reference", reference).eq("user_id", user.id).maybeSingle();
+  if (error) return respond(500, { error: "Could not verify Payments access checkout." });
+  if (!attempt) return respond(404, { error: "Payments access reference was not found." });
+  if (attempt.status !== "paid") {
+    const response = await fetch(`https://api.paystack.co/transaction/verify/${encodeURIComponent(reference)}`, { headers: { Authorization: `Bearer ${getPaystackSecret()}` } });
+    const verified = await response.json().catch(() => null);
+    const transaction = verified?.data;
+    if (!response.ok || verified?.status !== true || transaction?.status !== "success" || transaction?.id == null ||
+      String(transaction?.reference || "") !== reference || Number(transaction?.amount) !== Number(attempt.amount_minor) ||
+      String(transaction?.currency || "").toUpperCase() !== attempt.currency ||
+      String(transaction?.customer?.email || "").toLowerCase() !== String(user.email).toLowerCase()) {
+      return respond(402, { error: "Paystack has not confirmed the full Payments access payment." });
+    }
+    const { error: finalizeError } = await client.rpc("finalize_workspace_payments_addon_payment", {
+      p_reference: reference, p_gateway_transaction_id: String(transaction.id),
+      p_amount_minor: Number(transaction.amount), p_currency: String(transaction.currency).toUpperCase(),
+    });
+    if (finalizeError) return respond(500, { error: "Payment was verified but Payments access could not be activated. Contact support with the reference.", reference });
+  }
+  return respond(200, { status: "success", paymentKind: "workspace_payments", productId: attempt.product_id, organizationId: attempt.organization_id });
 }
 
 async function verifyPayment(
@@ -465,6 +537,9 @@ Deno.serve(async (request) => {
         { ...(payload as Record<string, unknown>), accessToken: match[1].trim() },
       );
     }
+    if (action === "initialize-workspace-payments") {
+      return await initializePaymentsAddonPayment(match[1].trim(), { id: data.user.id, email: data.user.email, email_confirmed_at: data.user.email_confirmed_at }, payload as Record<string, unknown>);
+    }
     if (action === "verify") {
       return await verifyPayment(
         {
@@ -480,6 +555,9 @@ Deno.serve(async (request) => {
         { id: data.user.id, email: data.user.email, email_confirmed_at: data.user.email_confirmed_at },
         payload as Record<string, unknown>,
       );
+    }
+    if (action === "verify-workspace-payments") {
+      return await verifyPaymentsAddonPayment({ id: data.user.id, email: data.user.email, email_confirmed_at: data.user.email_confirmed_at }, payload as Record<string, unknown>);
     }
     return respond(400, { error: "Choose a supported payment action." });
   } catch (error) {

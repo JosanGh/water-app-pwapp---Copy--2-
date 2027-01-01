@@ -10,6 +10,8 @@ import {
   getUserBagTypes,
 } from "../../lib/helpers";
 
+const EMPTY_LIST = Object.freeze([]);
+
 export function WarehouseModule({
   data = {},
   mutate,
@@ -973,13 +975,13 @@ function IssueRollsTab({
   isOwner,
   showToast,
 }) {
-  const rollTypes = data?.rollTypes || [];
+  const rollTypes = data?.rollTypes || EMPTY_LIST;
   const [rollTypeId, setRollTypeId] = useState(rollTypes[0]?.id || "");
   const [qty, setQty] = useState("");
 
   const { availableByType } = useMemo(
     () => computeOwnerRollBalances(data),
-    [data?.intake, data?.issuance],
+    [data],
   );
 
   useEffect(() => {
@@ -1643,7 +1645,7 @@ function OwnerBagIntakeTab({ data = {}, mutate, isOwner, showToast }) {
 
   const bagTypes = useMemo(
     () => getUserBagTypes(data),
-    [data?.bagTypes, data?.bagIntake, data?.bagIssuance],
+    [data],
   );
 
   const bagTypeById = useMemo(
@@ -2092,7 +2094,7 @@ function IssueBagsTab({
 }) {
   const bagTypes = useMemo(
     () => getUserBagTypes(data),
-    [data?.bagTypes, data?.bagIntake, data?.bagIssuance],
+    [data],
   );
 
   const [bagTypeId, setBagTypeId] = useState(() => bagTypes[0]?.id || "");
@@ -2100,7 +2102,7 @@ function IssueBagsTab({
 
   const { availableByType } = useMemo(
     () => computeOwnerBagBalances(data),
-    [data?.bagIntake, data?.bagIssuance],
+    [data],
   );
 
   useEffect(() => {
@@ -2316,7 +2318,7 @@ function BagIssuanceTable({
 
   const bagTypes = useMemo(
     () => getUserBagTypes(data),
-    [data?.bagTypes, data?.bagIntake, data?.bagIssuance],
+    [data],
   );
 
   const bagTypeById = useMemo(

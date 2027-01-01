@@ -82,7 +82,13 @@ function createCsv(exportData) {
   const escapeCell = (value) => {
     if (value === null || value === undefined) return "";
     let text = typeof value === "string" ? value : String(value);
-    if (/^[\s\u0000-\u001f]*[=+@-]/.test(text)) text = `'${text}`;
+    let index = 0;
+    while (index < text.length) {
+      const code = text.charCodeAt(index);
+      if (code > 0x1f && code !== 0x7f && !/\s/.test(text[index])) break;
+      index += 1;
+    }
+    if (index < text.length && "=+@-".includes(text[index])) text = `'${text}`;
     return `"${text.replaceAll('"', '""')}"`;
   };
   return `\uFEFF${[columns, ...rows.map((row) => columns.map((column) => row[column] ?? ""))]

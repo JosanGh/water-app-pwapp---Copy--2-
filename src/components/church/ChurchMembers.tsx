@@ -1,5 +1,5 @@
 
-import React, { useEffect, useMemo, useState } from "react";
+import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
 
 import {
   createChurchMember,
@@ -49,12 +49,14 @@ export default function ChurchMembers({
   const [editingMember, setEditingMember] = useState<ChurchMember | null>(null);
   const [form, setForm] = useState<ChurchMemberInput>({ ...emptyForm });
   const [error, setError] = useState("");
+  const loadSequence = useRef(0);
 
-  const notify = (message: string, type = "success") => {
+  const notify = useCallback((message: string, type = "success") => {
     if (showToast) showToast(message, type);
-  };
+  }, [showToast]);
 
-  const loadData = async () => {
+  const loadData = useCallback(async () => {
+    const requestId = ++loadSequence.current;
     if (!organizationId) {
       setError("No organization is selected. Please reopen the Church workspace.");
       setLoading(false);
@@ -70,21 +72,23 @@ export default function ChurchMembers({
         getChurchBranches(organizationId),
       ]);
 
+      if (requestId !== loadSequence.current) return;
       setMembers(memberRows);
       setBranches(branchRows);
     } catch (err) {
+      if (requestId !== loadSequence.current) return;
       const message =
         err instanceof Error ? err.message : "Unable to load church members.";
 
       setError(message);
     } finally {
-      setLoading(false);
+      if (requestId === loadSequence.current) setLoading(false);
     }
-  };
+  }, [organizationId]);
 
   useEffect(() => {
     void loadData();
-  }, [organizationId]);
+  }, [loadData]);
 
   const branchNames = useMemo(
     () => new Map(branches.map((branch) => [branch.id, branch.name])),

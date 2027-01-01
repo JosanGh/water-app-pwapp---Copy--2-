@@ -230,7 +230,7 @@ export default function FinancialReportsSection({
     }));
   }, [transactions]);
 
-  const groupedTotals = (
+  const groupedTotals = useCallback((
     key: "category_id" | "fund_id",
     names: Map<string, string>,
   ): SummaryRow[] => {
@@ -254,7 +254,7 @@ export default function FinancialReportsSection({
       ...values,
       balance: values.income - values.expenses,
     }));
-  };
+  }, [transactions]);
 
   const accountMovements = useMemo(() => {
     const result = new Map<
@@ -315,12 +315,12 @@ export default function FinancialReportsSection({
 
   const categoryTotals = useMemo(
     () => groupedTotals("category_id", categoryNames),
-    [transactions, categoryNames],
+    [groupedTotals, categoryNames],
   );
 
   const fundTotals = useMemo(
     () => groupedTotals("fund_id", fundNames),
-    [transactions, fundNames],
+    [groupedTotals, fundNames],
   );
 
   if (!organizationId) {

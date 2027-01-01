@@ -1,7 +1,9 @@
-import React, { useState, useMemo } from "react";
+import React, { useEffect, useState, useMemo } from "react";
 import { Printer, Plus, Trash2, CheckCircle2, AlertTriangle } from "lucide-react";
 import { ReceiptModal } from "./ReceiptModal";
 import { IssuanceModal } from "./IssuanceModal";
+import PaystackMomoTender from "../payout/PaystackMomoTender";
+import { useWorkspacePaymentsAccess } from "../payout/useWorkspacePaymentsAccess";
 import {
   uid,
   todayISO,
@@ -12,9 +14,11 @@ import {
 } from "../../lib/helpers";
 import {
   SortableHeader,
+} from "../common/SortableTable";
+import {
   nextSortConfig,
   sortRows,
-} from "../common/SortableTable";
+} from "../common/SortableTableUtils";
 
 function computeManagerProductionBags(data, session) {
   const runs = Array.isArray(data?.productionRuns) ? data.productionRuns : [];
@@ -41,7 +45,7 @@ const createEmptyLine = (method = "cash") => ({
   note: "",
 });
 
-export function SalesModule({ data, mutate, session, showToast }) {
+export function SalesModule({ data, mutate, session, showToast, organizationId }) {
   const staffSources = useMemo(
     () =>
       (data?.users || []).filter(
@@ -66,7 +70,7 @@ export function SalesModule({ data, mutate, session, showToast }) {
 
   const managerProductionBags = useMemo(
     () => computeManagerProductionBags(data, session),
-    [data?.productionRuns, session],
+    [data, session],
   );
 
   const pricePerBag = Number(data?.settings?.pricePerBag ?? 0);
@@ -82,6 +86,11 @@ export function SalesModule({ data, mutate, session, showToast }) {
   const [leakageBagsGiven, setLeakageBagsGiven] = useState("0");
   const [paymentMethod, setPaymentMethod] = useState("cash");
   const [channelRef, setChannelRef] = useState("");
+  const [paystackMomoReference, setPaystackMomoReference] = useState("");
+  const { active: paymentsActive } = useWorkspacePaymentsAccess(organizationId, "water");
+  const paystackSaleAmount = (Number(bagsSold) || 0) * pricePerBag;
+  useEffect(() => { setPaystackMomoReference(""); }, [paystackSaleAmount]);
+  useEffect(() => { if (paymentMethod !== "paystack_momo") setPaystackMomoReference(""); }, [paymentMethod]);
 
   // Multi-customer bulk sales brought by one person
   const [bulkBroughtByUserId, setBulkBroughtByUserId] = useState("");
@@ -280,7 +289,7 @@ export function SalesModule({ data, mutate, session, showToast }) {
     );
   };
 
-  const handleSale = async (e, shouldPrintReceipt = true) => {
+  const handleSale = async (e, shouldPrintReceipt = true, verifiedPaystackReference = "") => {
     if (e) e.preventDefault();
     if (busyAction) return;
 
@@ -332,6 +341,12 @@ export function SalesModule({ data, mutate, session, showToast }) {
     const trimmedCustomer = customerName.trim();
     const nowISO = new Date().toISOString();
 
+    const confirmedMomoReference = verifiedPaystackReference || paystackMomoReference;
+    if (paymentMethod === "paystack_momo" && !confirmedMomoReference) {
+      showToast("Verify the Paystack MoMo payment before recording this sale.", "warn");
+      return;
+    }
+
     const newSale = {
       id: uid(),
       kind: "direct_sale",
@@ -355,8 +370,8 @@ export function SalesModule({ data, mutate, session, showToast }) {
       totalAmount,
       amountPaid: paidAmount,
       amountDue: creditAmount,
-      method: paymentMethod,
-      channelRef: channelRef.trim(),
+      method: paymentMethod === "paystack_momo" ? "momo" : paymentMethod,
+      channelRef: paymentMethod === "paystack_momo" ? confirmedMomoReference : channelRef.trim(),
       verificationStatus: initialVerificationStatus,
       verifiedBy: canVerifySales ? session?.name || "Manager" : null,
       verifiedByUserId: canVerifySales ? session?.id || null : null,
@@ -387,6 +402,7 @@ export function SalesModule({ data, mutate, session, showToast }) {
       setBroughtByName("");
       setCustomerName("");
       setChannelRef("");
+      setPaystackMomoReference("");
       showToast(
         canVerifySales
           ? "Sale Recorded & Verified!"
@@ -857,9 +873,11 @@ export function SalesModule({ data, mutate, session, showToast }) {
                   >
                     <option value="cash">Cash Received</option>
                     <option value="momo">MTN Mobile Money / Telecel</option>
+                    {paymentsActive && <option value="paystack_momo">Paystack MoMo checkout</option>}
                     <option value="bank">Bank Transfer</option>
                   </select>
                 </div>
+                {paymentMethod === "paystack_momo" && <PaystackMomoTender key={paystackSaleAmount} active={paymentsActive} organizationId={organizationId || ""} productId="water" amountGhs={paystackSaleAmount} description="Water factory sale" onVerified={(reference) => { setPaystackMomoReference(reference); window.setTimeout(() => void handleSale(null, true, reference), 0); }} />}
                 <div>
                   <label className="text-xs font-semibold text-gray-500">
                     MoMo / Bank Ref (Optional)

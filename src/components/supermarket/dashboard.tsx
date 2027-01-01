@@ -37,6 +37,7 @@ import { InventoryTab } from "./inventory/InventoryTab";
 import { CashbookTab } from "./cashbook/CashbookTab";
 import { ShiftReportsTab } from "./reports/ShiftReportsTab";
 import { StoreSettingsTab } from "./settings/StoreSettingsTab";
+import { BranchReportView, BranchTransferDesk, type BranchStockTransfer } from "../common/BranchOperations";
 import {
   WarehouseManagementTab,
   type SupermarketWarehouse,
@@ -330,7 +331,7 @@ export function SupermarketDashboard({
       ...(canManageInventory
         ? [
             { id: "inventory", label: "Inventory & Expiry", icon: Package },
-            { id: "reports", label: "Z-Report & Profit", icon: BarChart3 },
+            { id: "reports", label: "Branch Reports & Z-Report", icon: BarChart3 },
           ]
         : []),
       ...(canAccessCashbook
@@ -339,11 +340,12 @@ export function SupermarketDashboard({
       ...(isOwner
         ? [
             { id: "warehouses", label: "Warehouses", icon: Warehouse },
+            ...(activeBranchId === "main" ? [{ id: "branch-transfers", label: "Main Transfer Desk", icon: Package }] : []),
             { id: "settings", label: "Store & Team", icon: Settings2 },
           ]
         : []),
     ],
-    [canAccessCashbook, canManageInventory, isOwner],
+    [activeBranchId, canAccessCashbook, canManageInventory, isOwner],
   );
 
   const [localTab, setLocalTab] = useState("pos");
@@ -440,6 +442,24 @@ export function SupermarketDashboard({
     () => (Array.isArray(data?.bankDeposits) ? data.bankDeposits : []).filter((item: any) => (item.branchId || "main") === activeBranchId),
     [data?.bankDeposits, activeBranchId],
   );
+  const branchTransfers: BranchStockTransfer[] = Array.isArray(data?.branchStockTransfers)
+    ? data.branchStockTransfers.filter((transfer: BranchStockTransfer) =>
+        transfer?.fromBranchId === activeBranchId || transfer?.toBranchId === activeBranchId || isOwner,
+      )
+    : [];
+  const reportItems = products.map((product) => ({
+    name: product.name,
+    stockQty: Number(product.stockQty) || 0,
+    costPrice: Number(product.costPrice) || 0,
+    reorderLevel: Number(product.reorderLevel) || 0,
+  }));
+  const branchTransferItems = productCatalog.map((product: SupermarketProduct) => ({
+    id: product.id,
+    productId: product.id,
+    name: product.name,
+    unit: product.baseUnit,
+    stockByBranch: product.stockByBranch || { main: Number(product.stockQty) || 0 },
+  }));
 
   const today = todayISO();
 
@@ -731,6 +751,44 @@ export function SupermarketDashboard({
     },
     [allBranchOptions, data.supermarketWarehouses, data.supermarketWarehouseInventory, mutate, productCatalog, session?.name, showToast],
   );
+
+  const handleBranchStockTransfer = useCallback((input: {
+    itemId: string; fromBranchId: string; toBranchId: string; quantity: number; reference?: string; notes?: string;
+  }) => {
+    if (!isOwner || activeBranchId !== "main" || input.fromBranchId === input.toBranchId) return;
+    const product = productCatalog.find((item) => item.id === input.itemId);
+    const sourceStock = Number(product?.stockByBranch?.[input.fromBranchId] ?? (input.fromBranchId === "main" ? product?.stockQty : 0)) || 0;
+    const quantity = roundQty(input.quantity);
+    if (!product || quantity <= 0 || quantity > sourceStock) {
+      showToast?.("Source branch stock is insufficient. Refresh and try again.", "warn");
+      return;
+    }
+    const branchName = (id: string) => allBranchOptions.find((branch: any) => branch.id === id)?.name || id;
+    const transfer: BranchStockTransfer = {
+      id: uid(), productId: product.id, productName: product.name, quantity, unit: product.baseUnit,
+      fromBranchId: input.fromBranchId, toBranchId: input.toBranchId,
+      fromBranchName: branchName(input.fromBranchId), toBranchName: branchName(input.toBranchId),
+      reference: input.reference, notes: input.notes, createdAt: new Date().toISOString(),
+      createdByName: session?.name || "Owner",
+    };
+    mutateWorkspace((prev) => {
+      const catalog = Array.isArray(prev.settings?.supermarketProducts) ? prev.settings.supermarketProducts : [];
+      const current = catalog.find((item: SupermarketProduct) => item.id === product.id);
+      if (!current) return prev;
+      const balances = { ...(current.stockByBranch || { main: Number(current.stockQty) || 0 }) };
+      if ((Number(balances[input.fromBranchId]) || 0) < quantity) return prev;
+      balances[input.fromBranchId] = roundQty((Number(balances[input.fromBranchId]) || 0) - quantity);
+      balances[input.toBranchId] = roundQty((Number(balances[input.toBranchId]) || 0) + quantity);
+      return {
+        ...prev,
+        settings: { ...prev.settings, supermarketProducts: catalog.map((item: SupermarketProduct) => item.id === product.id
+          ? { ...item, stockByBranch: balances, stockQty: roundQty(Number(balances.main) || 0) }
+          : item) },
+        branchStockTransfers: [transfer, ...(prev.branchStockTransfers || [])],
+      };
+    }, "Transferred Supermarket Branch Stock", `${product.name}: ${quantity} ${product.baseUnit}, ${transfer.fromBranchName} to ${transfer.toBranchName}`, { branchId: "main" });
+    showToast?.(`Transferred ${quantity} ${product.baseUnit} of ${product.name}.`);
+  }, [activeBranchId, allBranchOptions, isOwner, mutateWorkspace, productCatalog, session?.name, showToast]);
 
   const handleCompleteSale = useCallback(
     (sale: SupermarketSale) => {
@@ -1111,6 +1169,7 @@ export function SupermarketDashboard({
             onCloseShift={handleCloseActiveShift}
             onCompleteSale={handleCompleteSale}
             showToast={showToast}
+            organizationId={organization?.id}
           />
         </TabBoundary>
       )}
@@ -1190,6 +1249,7 @@ export function SupermarketDashboard({
 
       {activeTab === "reports" && canManageInventory && (
         <TabBoundary tabName="Z-Report & Profit" key={`reports:${activeBranchId}`}>
+          <BranchReportView branchName={allBranchOptions.find((branch: any) => branch.id === activeBranchId)?.name || "Store branch"} branchId={activeBranchId} items={reportItems} sales={sales} expenses={expenses} transfers={branchTransfers} />
           <ShiftReportsTab
             products={products}
             sales={sales}
@@ -1203,6 +1263,12 @@ export function SupermarketDashboard({
             onCloseShift={handleCloseShift}
             showToast={showToast}
           />
+        </TabBoundary>
+      )}
+
+      {activeTab === "branch-transfers" && isOwner && activeBranchId === "main" && (
+        <TabBoundary tabName="Main Transfer Desk" key="main-branch-transfer-desk">
+          <BranchTransferDesk branches={allBranchOptions} items={branchTransferItems} transfers={branchTransfers} locked={isMigrationLocked} onTransfer={handleBranchStockTransfer} />
         </TabBoundary>
       )}
 

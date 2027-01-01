@@ -41,7 +41,7 @@ export const rolesConfig = {
     badgeColor: "bg-purple-100 text-purple-800 border-purple-200",
     accentColor: "#0B3B45",
     allowedPages: [
-      "dashboard", "warehouse", "production", "sales", "reports",
+      "dashboard", "warehouse", "production", "sales", "reports", "workspace:payments",
       "admin", "audit", "overall-report", "terms",
       "supermarket:pos", "supermarket:inventory",
       "supermarket:cashbook", "supermarket:reports",
@@ -60,7 +60,7 @@ export const rolesConfig = {
     badgeColor: "bg-blue-100 text-blue-800 border-blue-200",
     accentColor: "#1C8C9E",
     allowedPages: [
-      "dashboard", "warehouse", "production", "sales", "reports", "terms",
+      "dashboard", "warehouse", "production", "sales", "reports", "terms", "workspace:payments",
       "supermarket:pos", "supermarket:inventory",
       "supermarket:cashbook", "supermarket:reports",
       "pharmacy:pos", "pharmacy:inventory", "pharmacy:clinical",
@@ -183,9 +183,15 @@ export const SCHOOL_ROLE_PERMISSIONS = Object.freeze({
     landingPage: "school:overview",
     allowedRoutes: [
       "school:overview",
+      "school:campuses",
+      "school:logistics",
+      "school:payments",
+      "school:transfers",
+      "school:analytics",
       "school:classes",
       "school:subjects",
       "school:timetable",
+      "school:academic-terms",
       "school:promotions",
       "school:admissions",
       "school:students",
@@ -200,6 +206,7 @@ export const SCHOOL_ROLE_PERMISSIONS = Object.freeze({
       "school:debtors",
       "school:expenses",
       "school:staff",
+      "school:staff-invitations",
       "school:payroll",
       "school:portal",
       "school:settings",
@@ -210,9 +217,15 @@ export const SCHOOL_ROLE_PERMISSIONS = Object.freeze({
     landingPage: "school:overview",
     allowedRoutes: [
       "school:overview",
+      "school:campuses",
+      "school:logistics",
+      "school:payments",
+      "school:transfers",
+      "school:analytics",
       "school:classes",
       "school:subjects",
       "school:timetable",
+      "school:academic-terms",
       "school:promotions",
       "school:admissions",
       "school:students",
@@ -236,9 +249,12 @@ export const SCHOOL_ROLE_PERMISSIONS = Object.freeze({
     landingPage: "school:overview",
     allowedRoutes: [
       "school:overview",
+      "school:logistics",
+      "school:analytics",
       "school:classes",
       "school:subjects",
       "school:timetable",
+      "school:students",
       "school:attendance-daily",
       "school:attendance-report",
       "school:scores",
@@ -251,6 +267,8 @@ export const SCHOOL_ROLE_PERMISSIONS = Object.freeze({
     landingPage: "school:overview",
     allowedRoutes: [
       "school:overview",
+      "school:logistics",
+      "school:analytics",
       "school:admissions",
       "school:students",
       "school:guardians",
@@ -297,6 +315,8 @@ export const CHURCH_ROLE_PERMISSIONS = Object.freeze({
       "church:finance-dashboard",
       "church:income",
       "church:expenses",
+      "church:finance-categories",
+      "church:finance-transfers",
       "church:financial-reports",
       "church:finance-accounts",
       "church:finance-settings",
@@ -383,6 +403,8 @@ export const CHURCH_ROLE_PERMISSIONS = Object.freeze({
       "church:finance-dashboard",
       "church:income",
       "church:expenses",
+      "church:finance-categories",
+      "church:finance-transfers",
       "church:financial-reports",
       "church:finance-accounts",
       "church:finance-settings",
@@ -468,50 +490,64 @@ export function canAccessChurchGlobalSettings(userContext) {
 }
 
 // Church permission helpers.
-function getChurchRolesFromContext(userContext) {
+function getChurchAssignmentsFromContext(userContext) {
   if (!userContext) return [];
 
-  // A single role string.
   if (typeof userContext === "string") {
-    return [normalizeRole(userContext)];
+    const role = normalizeRole(userContext);
+    return role ? [{ role, scope_type: "organization", scope_id: null }] : [];
   }
 
-  // An array of role strings or assignment objects.
-  if (Array.isArray(userContext)) {
-    return userContext
-      .map((item) =>
-        normalizeRole(
-          typeof item === "string" ? item : item?.role
-        )
-      )
-      .filter(Boolean);
-  }
-
-  // A session or Church context object.
-  if (typeof userContext === "object") {
-    const globalRole = normalizeRole(userContext.globalRole);
-    const assignments = Array.isArray(userContext.churchRoles)
+  const source = Array.isArray(userContext)
+    ? userContext
+    : typeof userContext === "object" && Array.isArray(userContext.churchRoles)
       ? userContext.churchRoles
       : [];
 
-    const churchRoles = assignments
-      .map((assignment) =>
-        normalizeRole(
-          typeof assignment === "string"
-            ? assignment
-            : assignment?.role
-        )
-      )
-      .filter(Boolean);
+  return source.flatMap((assignment) => {
+    if (typeof assignment === "string") {
+      const role = normalizeRole(assignment);
+      return role ? [{ role, scope_type: "organization", scope_id: null }] : [];
+    }
+    if (!assignment || typeof assignment !== "object") return [];
 
-    // Global owner remains distinct from Church roles.
-    return [
-      ...(globalRole === "owner" ? ["owner"] : []),
-      ...churchRoles,
-    ];
+    const role = normalizeRole(assignment.role);
+    const scopeType = String(assignment.scope_type || "").toLowerCase();
+    const scopeId = assignment.scope_id ?? null;
+    if (!role || !["organization", "branch", "ministry"].includes(scopeType)) return [];
+    if (scopeType === "organization" && scopeId !== null) return [];
+    if (scopeType !== "organization" && !scopeId) return [];
+
+    return [{ role, scope_type: scopeType, scope_id: scopeId }];
+  });
+}
+
+function getChurchRolesFromContext(userContext) {
+  const globalRole =
+    userContext && typeof userContext === "object" && !Array.isArray(userContext)
+      ? normalizeRole(userContext.globalRole)
+      : "";
+  const organizationRoles = getChurchAssignmentsFromContext(userContext)
+    .filter((assignment) => assignment.scope_type === "organization")
+    .map((assignment) => assignment.role);
+
+  // A scoped Church assignment never becomes an organization-wide role.
+  return [
+    ...(globalRole === "owner" ? ["owner"] : []),
+    ...organizationRoles,
+  ];
+}
+
+function hasChurchAssignment(userContext) {
+  if (
+    userContext &&
+    typeof userContext === "object" &&
+    !Array.isArray(userContext) &&
+    normalizeRole(userContext.globalRole) === "owner"
+  ) {
+    return true;
   }
-
-  return [];
+  return getChurchAssignmentsFromContext(userContext).length > 0;
 }
 
 export function getChurchLandingPage(userContext) {
@@ -538,12 +574,25 @@ export function getChurchLandingPage(userContext) {
     }
   }
 
+  // Branch/ministry-scoped assignments may only reach their personal portal
+  // until a route has an explicit scope-aware data surface.
+  if (hasChurchAssignment(userContext)) return "church:member-portal";
+
   return null;
 }
 
 
 export function isChurchRouteAllowed(userContext, page) {
   if (page === "terms") return true;
+
+  if (page === "church:member-portal") {
+    return hasChurchAssignment(userContext);
+  }
+
+  if (page === "workspace:payments") {
+    const roles = getChurchRolesFromContext(userContext);
+    return roles.includes("owner") || roles.includes("general_overseer") || roles.includes("financial_officer");
+  }
 
   if (typeof page !== "string" || !page.startsWith("church:")) {
     return false;

@@ -25,7 +25,7 @@ import {
   computeFinishedGoods,
   computeManagerAcceptedRolls,
   computeManagerAcceptedBags,
-  computeCashBalance,
+  computeCashBreakdown,
   computeDailyMetrics,
   computeWeeklyMetrics,
   getTimeUntilMidnight,
@@ -44,6 +44,9 @@ export function Dashboard({
   onSwitchRole,
 }) {
   const isOwner = session?.role === "owner" || session?.role === "admin";
+  const currentRole = String(session?.role || "").toLowerCase();
+  const canManageQuickActions = ["owner", "admin", "manager"].includes(currentRole);
+  const canRecordQuickSale = canManageQuickActions || currentRole === "cashier";
   const finished = useMemo(() => computeFinishedGoods(data || {}), [data]);
   const managerRolls = useMemo(
     () => computeManagerAcceptedRolls(data || {}),
@@ -53,7 +56,10 @@ export function Dashboard({
     () => computeManagerAcceptedBags(data || {}),
     [data],
   );
-  const cashOnHand = useMemo(() => computeCashBalance(data || {}), [data]);
+  const cashOnHand = useMemo(
+    () => computeCashBreakdown(data || {}).verifiedCashOnHand,
+    [data],
+  );
   const hasCashOnHand = Math.round(cashOnHand * 100) > 0;
 
   const [localDarkMode, setLocalDarkMode] = useState(() =>
@@ -284,6 +290,15 @@ export function Dashboard({
   ]);
 
   const openQuickModal = (type) => {
+    if (type === "production" && !canManageQuickActions) {
+      return notify("Only a manager or owner can record production.", "warn");
+    }
+    if (type === "sale" && !canRecordQuickSale) {
+      return notify("Your role cannot record sales.", "warn");
+    }
+    if (type === "deposit" && !canManageQuickActions) {
+      return notify("Only a manager or owner can record bank deposits.", "warn");
+    }
     if (type === "deposit" && !hasCashOnHand) {
       return notify(
         "Bank deposit locked! No cash on hand available. Record cash sales first.",
@@ -539,31 +554,31 @@ export function Dashboard({
 
         {/* Action Controls & Dark Mode Toggle */}
         <div className="flex flex-wrap items-center gap-2 self-start sm:self-auto">
-          <button
+          {canManageQuickActions && <button
             type="button"
             onClick={() => openQuickModal("production")}
             className="btn-primary text-xs py-2 px-3 bg-[#1C8C9E] hover:bg-[#157280] dark:bg-[#1C8C9E]"
           >
             <PlusCircle size={14} />
             <span>+ Production Run</span>
-          </button>
+          </button>}
 
-          <button
+          {canRecordQuickSale && <button
             type="button"
             onClick={() => openQuickModal("sale")}
             className="btn-primary text-xs py-2 px-3 bg-[#2A6E4A] hover:bg-[#205539] dark:bg-[#2A6E4A]"
           >
             <DollarSign size={14} />
             <span>+ Record Sale</span>
-          </button>
+          </button>}
 
-          <button
+          {canManageQuickActions && <button
             type="button"
             onClick={() => openQuickModal("deposit")}
             className="btn-secondary text-xs py-2 px-3"
           >
             <span>+ Bank Deposit</span>
-          </button>
+          </button>}
 
           {onSwitchRole && (
             <button
@@ -1217,10 +1232,8 @@ export function Dashboard({
         showToast={showToast}
         sessionName={session?.name}
         sessionId={session?.id}
+        sessionRole={session?.role}
         cashAvailable={cashOnHand}
-        availableForSale={finished.availableForSale}
-        availableRolls={managerRolls.rollsCount}
-        availablePackingBags={managerBags.remainingBags}
         defaultPricePerBag={data?.settings?.pricePerBag || 0}
       />
     </div>

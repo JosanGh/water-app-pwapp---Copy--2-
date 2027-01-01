@@ -12,9 +12,11 @@ import {
 import { fmtGHS } from "../../lib/helpers";
 import {
   SortableHeader,
+} from "../common/SortableTable";
+import {
   nextSortConfig,
   sortRows,
-} from "../common/SortableTable";
+} from "../common/SortableTableUtils";
 
 const REPORT_STYLE = `
   .overall-report { color: #172321; }
@@ -218,6 +220,26 @@ function staffRoleLabel(sale) {
   if (raw === "manager") return "Manager";
   if (raw === "owner") return "Owner";
   return "Direct";
+}
+
+function staffDisplayName(sale, users = []) {
+  const directName = [sale?.cashierName, sale?.driverName].find(
+    (name) => typeof name === "string" && name.trim(),
+  );
+  if (directName) return directName.trim();
+
+  const ids = [sale?.cashierId, sale?.driverId, sale?.recordedByUserId]
+    .filter(Boolean)
+    .map(String);
+  const matchedUser = users.find((user) =>
+    [user?.id, user?.userId, user?.driverId, user?.cashierId]
+      .filter(Boolean)
+      .some((id) => ids.includes(String(id))),
+  );
+  const matchedName = matchedUser?.name || matchedUser?.fullName || matchedUser?.displayName;
+  if (matchedName) return matchedName;
+
+  return sale?.recordedBy || sale?.broughtByName || sale?.sourceName || "";
 }
 
 function ReportSection({
@@ -494,6 +516,7 @@ export function OverallGeneralReportView({
       bagIntake: entries(data, "bagIntake").filter(inPeriod),
       bagIssuance: entries(data, "bagIssuance").filter(inPeriod),
       bagUsage: entries(data, "bagUsage").filter(inPeriod),
+      waterDepotMovements: entries(data, "waterDepotMovements").filter(inPeriod),
     };
   }, [data, fromDate, toDate]);
 
@@ -583,6 +606,10 @@ export function OverallGeneralReportView({
     entries(data, "rollTypes").find((item) => item.id === id)?.name || id;
   const bagName = (id) =>
     entries(data, "bagTypes").find((item) => item.id === id)?.name || id;
+  const depotName = (id) =>
+    id === "main" || !id
+      ? "Main Factory"
+      : data.settings?.waterDepots?.find((depot) => depot.id === id)?.name || id;
 
   const datedColumns = [
     {
@@ -632,10 +659,8 @@ export function OverallGeneralReportView({
     {
       label: "Driver / cashier",
       sortKey: "staff",
-      sortValue: (row) =>
-        row.cashierName ?? row.driverName ?? row.driverId ?? "",
-      render: (row) =>
-        text(row.cashierName ?? row.driverName ?? row.driverId),
+      sortValue: (row) => staffDisplayName(row, entries(data, "users")),
+      render: (row) => text(staffDisplayName(row, entries(data, "users"))),
     },
     {
       label: "Role",
@@ -829,6 +854,11 @@ export function OverallGeneralReportView({
       count: filtered.bagIssuance.length,
     },
     { id: "sec-bag-usage", label: "Bag usage", count: filtered.bagUsage.length },
+    {
+      id: "sec-water-depot",
+      label: "Finished goods depot",
+      count: filtered.waterDepotMovements.length,
+    },
   ];
 
   if (!isOwner) {
@@ -1497,6 +1527,49 @@ export function OverallGeneralReportView({
           },
         ]}
         emptyMessage="No packing bag usage was recorded in this date range."
+      />
+      <ReportSection
+        id="sec-water-depot"
+        title="Finished goods depot movements"
+        count={filtered.waterDepotMovements.length}
+        rows={filtered.waterDepotMovements}
+        defaultCollapsed
+        columns={[
+          ...datedColumns,
+          {
+            label: "Movement",
+            sortKey: "direction",
+            sortValue: (row) => row.direction || "in",
+            render: (row) => (row.direction === "out" ? "Outgoing" : "Incoming"),
+          },
+          {
+            label: "Depot",
+            sortKey: "depotId",
+            sortValue: (row) => row.depotName || depotName(row.depotId || row.warehouseId),
+            render: (row) => text(row.depotName || depotName(row.depotId || row.warehouseId)),
+          },
+          {
+            label: "Finished bags",
+            sortKey: "quantity",
+            align: "right",
+            sortValue: (row) => number(row.quantity),
+            render: (row) => number(row.quantity).toLocaleString(),
+          },
+          {
+            label: "From / to",
+            sortKey: "counterparty",
+            sortValue: (row) => row.counterparty || "",
+            render: (row) => text(row.counterparty),
+          },
+          { label: "Reference / notes", key: "notes", render: (row) => text(row.notes) },
+          {
+            label: "Recorded by",
+            sortKey: "recordedBy",
+            sortValue: (row) => row.recordedBy || "",
+            render: (row) => text(row.recordedBy),
+          },
+        ]}
+        emptyMessage="No finished goods depot movements were recorded in this date range."
       />
     </div>
   );

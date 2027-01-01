@@ -65,8 +65,8 @@ import { isProductPage, PRODUCTS } from "./config/products";
 import { Toast } from "./components/water-factory/Toast";
 import {
   WorkspaceRenderer,
-  resolveGuardedSchoolRoute,
 } from "./components/WorkspaceRenderer";
+import { resolveGuardedSchoolRoute } from "./components/WorkspaceRouteUtils";
 import { LoginScreen } from "./components/LoginScreen";
 import { SubscriptionAdminPortal } from "./components/admin/SubscriptionAdminPortal";
 import {
@@ -390,6 +390,7 @@ export default function App() {
         email: user.email,
         name: memberOrganization.userName,
         role: memberOrganization.role,
+        studentId: memberOrganization.studentId || null,
       });
       setAppSyncStatus(loadedTenant.syncStatus);
       setAppData({
@@ -802,7 +803,10 @@ export default function App() {
   useEffect(() => {
     if (!session || !organization) return;
     if (page === "workspace:branches") {
-      if (session.role !== "owner" || organization.productId === PRODUCTS.church.id) {
+      const canOpenWaterWarehouses =
+        organization.productId === PRODUCTS.water.id &&
+        ["owner", "manager"].includes(String(session.role || "").toLowerCase());
+      if ((session.role !== "owner" && !canOpenWaterWarehouses) || organization.productId === PRODUCTS.church.id) {
         const branchFallback =
           organization.productId === PRODUCTS.school.id
             ? "school:overview"
@@ -824,6 +828,7 @@ export default function App() {
     if (organization.productId === PRODUCTS.supermarket.id) {
       const role = String(session.role || "").toLowerCase();
       const allowedSupermarketPages = [
+        ...(role === "owner" || role === "manager" ? ["workspace:payments"] : []),
         "supermarket:pos",
         ...(role === "owner" || role === "manager"
           ? ["supermarket:inventory", "supermarket:reports"]
@@ -844,6 +849,7 @@ export default function App() {
     if (organization.productId === PRODUCTS.pharmacy.id) {
       const role = String(session.role || "").toLowerCase();
       const allowedPharmacyPages = [
+        ...(role === "owner" || role === "manager" ? ["workspace:payments"] : []),
         ...(role === "owner" || role === "manager" || role === "cashier"
           ? ["pharmacy:pos", "pharmacy:cashbook"]
           : []),
@@ -877,6 +883,8 @@ export default function App() {
       if (page === "terms") return;
       if (churchRolesLoading) return;
 
+      if (page === "workspace:payments" && resolveGuardedChurchRoute(page, churchRoleContext) === page) return;
+
       const guarded = resolveGuardedChurchRoute(page, churchRoleContext);
 
       if (guarded && guarded !== page) {
@@ -888,6 +896,7 @@ export default function App() {
     if (organization.productId === PRODUCTS.electricalShop.id) {
       const role = String(session.role || "").toLowerCase();
       const allowedElectricalPages = [
+        ...(role === "owner" || role === "manager" ? ["workspace:payments"] : []),
         "electrical:pos",
         ...(role === "owner" || role === "manager"
           ? [
@@ -1175,7 +1184,8 @@ const persistTenantData = useCallback(
             ),
           }
         : draft;
-        const canWriteClientAudit = session?.role === "owner";
+        const canWriteClientAudit = session?.role === "owner" ||
+          (organization?.productId === PRODUCTS.school.id && session?.role === "manager");
         const withAudit =
           session && canWriteClientAudit
             ? {
@@ -1255,6 +1265,7 @@ const persistTenantData = useCallback(
     if (
       organization?.productId !== PRODUCTS.school.id ||
       !organization.id ||
+      session.role !== "owner" ||
       ["migration_required", "legacy_conflict", "conflict"].includes(syncStatus)
     ) {
       return;
@@ -2360,20 +2371,20 @@ const persistTenantData = useCallback(
       isProductPage(page) && page === organization.productId;
     const isSupermarketSubPage =
       organization.productId === PRODUCTS.supermarket.id &&
-      (page.startsWith("supermarket:") ||
+      (page === "workspace:payments" || page.startsWith("supermarket:") ||
         (page === "workspace:branches" && session.role === "owner") ||
         page === "terms" ||
         (page === "audit" && session.role === "owner"));
     const isElectricalSubPage =
       organization.productId === PRODUCTS.electricalShop.id &&
-      (page.startsWith("electrical:") ||
+      (page === "workspace:payments" || page.startsWith("electrical:") ||
         (page === "workspace:branches" && session.role === "owner") ||
         page === PRODUCTS.electricalShop.id ||
         page === "terms" ||
         (page === "audit" && session.role === "owner"));
     const isPharmacySubPage =
       organization.productId === PRODUCTS.pharmacy.id &&
-      (page.startsWith("pharmacy:") ||
+      (page === "workspace:payments" || page.startsWith("pharmacy:") ||
         (page === "workspace:branches" && session.role === "owner") ||
         page === "terms" ||
         (page === "audit" && session.role === "owner"));
@@ -2385,7 +2396,7 @@ const persistTenantData = useCallback(
         (page === "audit" && session.role === "owner"));
     const isChurchSubPage =
       organization.productId === PRODUCTS.church?.id &&
-      (page.startsWith("church:") || page === "terms");
+      (page.startsWith("church:") || page === "terms" || page === "workspace:payments");
 
     const activePage =
       organization.productId === PRODUCTS.supermarket.id
@@ -2410,7 +2421,9 @@ const persistTenantData = useCallback(
             : resolveGuardedChurchRoute(page, churchRoleContext)
           : isCurrentProductPage
             ? page
-          : page === "workspace:branches" && session.role === "owner"
+          : page === "workspace:branches" &&
+              (session.role === "owner" ||
+                (organization.productId === PRODUCTS.water.id && session.role === "manager"))
             ? page
             : hasPermission(session.role, page)
               ? page

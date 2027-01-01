@@ -47,13 +47,14 @@ import { isValidOfflinePin } from "../../lib/storage";
 
 const WATER_NAV_ITEMS = [
   { id: "dashboard", label: "Dashboard", icon: Factory },
+  { id: "workspace:payments", label: "Payments & Collections", icon: Wallet, roles: ["owner", "manager"] },
   { id: "warehouse", label: "Warehouse & Packing", icon: Warehouse },
   { id: "production", label: "Production Logs", icon: Droplets },
   { id: "sales", label: "Sales & Cash", icon: Wallet },
   { id: "reports", label: "Reports & Drivers", icon: FileBarChart },
   { id: "admin", label: "Admin & Users", icon: KeyRound },
   { id: "audit", label: "Audit Trail", icon: ShieldCheck },
-  { id: "workspace:branches", label: "Sub-branches", icon: Network, roles: ["owner"] },
+  { id: "workspace:branches", label: "Depots", icon: Network, roles: ["owner", "manager"] },
   {
     id: "overall-report",
     label: "Overall General Report",
@@ -63,6 +64,7 @@ const WATER_NAV_ITEMS = [
 ];
 
 const SUPERMARKET_NAV_ITEMS = [
+  { id: "workspace:payments", label: "Payments & Collections", icon: Wallet, roles: ["owner", "manager"] },
   {
     id: "supermarket:pos",
     label: "POS Checkout",
@@ -109,6 +111,7 @@ const SUPERMARKET_NAV_ITEMS = [
 ];
 
 const PHARMACY_NAV_ITEMS = [
+  { id: "workspace:payments", label: "Payments & Collections", icon: Wallet, roles: ["owner", "manager"] },
   ...(PRODUCTS.pharmacy.navItems || []).map((item) => ({
     ...item,
     icon:
@@ -140,6 +143,7 @@ const PHARMACY_NAV_ITEMS = [
 ];
 
 const ELECTRICAL_NAV_ITEMS = [
+  { id: "workspace:payments", label: "Payments & Collections", icon: Wallet, roles: ["owner", "manager"] },
   {
     id: "electrical:pos",
     label: "Electrical Shop",
@@ -152,6 +156,8 @@ const ELECTRICAL_NAV_ITEMS = [
     icon: Package,
     roles: ["owner", "manager"],
   },
+  { id: "electrical:reports", label: "Branch Report", icon: FileText, roles: ["owner", "manager"] },
+  { id: "electrical:transfers", label: "Main Transfer Desk", icon: Package, roles: ["owner"] },
   {
     id: "audit",
     label: "Audit Trail",
@@ -392,13 +398,15 @@ export default function Navigation({
   onSelectPage,
   navItems,
 }) {
-  const sourceItems =
-    navItems ??
-    (productId === PRODUCTS.church.id
-      ? CHURCH_NAV_ITEMS
-      : productId === PRODUCTS.school.id
-        ? SCHOOL_NAV_ITEMS
-        : []);
+  const sourceItems = useMemo(
+    () => navItems ??
+      (productId === PRODUCTS.church.id
+        ? CHURCH_NAV_ITEMS
+        : productId === PRODUCTS.school.id
+          ? SCHOOL_NAV_ITEMS
+          : []),
+    [navItems, productId],
+  );
 
   const allowedItems = useMemo(
     () => filterNavigationItems(sourceItems, userRole, productId),

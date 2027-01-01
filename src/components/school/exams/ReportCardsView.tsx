@@ -4,6 +4,7 @@ import {
   computeClassRankings,
   convertFromGhs,
   formatCurrencyAmount,
+  getGradingSchemeForStage,
 } from "../engine";
 import type {
   AcademicTerm,
@@ -30,6 +31,8 @@ export interface ReportCardsViewProps {
   scores: readonly StudentScoreRecord[];
   reportRemarks: readonly TermReportCardSummary[];
   gradingScheme: GradingScheme;
+  gradingSchemes?: GradingScheme[];
+  activeGradingSchemeId?: string;
   userRole: SchoolRole;
   onSaveReportRemark: (summary: TermReportCardSummary) => void;
 }
@@ -44,6 +47,8 @@ export default function ReportCardsView({
   scores,
   reportRemarks,
   gradingScheme,
+  gradingSchemes = [gradingScheme],
+  activeGradingSchemeId = gradingScheme.id,
   userRole,
   onSaveReportRemark,
 }: ReportCardsViewProps) {
@@ -55,6 +60,10 @@ export default function ReportCardsView({
   const [selectedClassId, setSelectedClassId] = useState(
     classes[0]?.id ?? "",
   );
+  const selectedClass = classes.find((item) => item.id === selectedClassId);
+  const classGradingScheme = selectedClass
+    ? getGradingSchemeForStage(gradingSchemes, activeGradingSchemeId, selectedClass.stage)
+    : gradingScheme;
 
   const classStudents = useMemo(
     () =>
@@ -82,10 +91,10 @@ export default function ReportCardsView({
         scores,
         selectedTermId,
         selectedClassId,
-        gradingScheme,
+        classGradingScheme,
         subjects,
       ),
-    [classStudents, scores, selectedTermId, selectedClassId, gradingScheme, subjects],
+    [classStudents, scores, selectedTermId, selectedClassId, classGradingScheme, subjects],
   );
 
   const studentRank = useMemo(
@@ -250,7 +259,7 @@ export default function ReportCardsView({
           Select a class and student to preview a terminal report card.
         </div>
       ) : (
-        <div className="space-y-5 rounded-xl border p-6 dark:border-slate-700">
+        <div id="school-report-card-print" className="space-y-5 rounded-xl border p-6 dark:border-slate-700">
           {/* School Header */}
           <div className="flex flex-wrap items-start justify-between gap-4 border-b pb-4 dark:border-slate-800">
             <div>
@@ -271,7 +280,7 @@ export default function ReportCardsView({
                   ? `${activeTermObj.academicYear} • ${activeTermObj.termName}`
                   : selectedTermId}
               </div>
-              <div className="mt-1 opacity-75">
+              <div className={`mt-1 opacity-75 ${portalPayload.classInfo?.stage === "creche_kg" ? "hidden" : ""}`}>
                 Position: #{studentRank?.position ?? "—"} of{" "}
                 {Math.max(1, classStudents.length)}
               </div>
@@ -306,12 +315,12 @@ export default function ReportCardsView({
                 {portalPayload.attendanceSummary.absent})
               </span>
             </div>
-            <div>
+            {portalPayload.classInfo?.stage !== "creche_kg" && <div>
               <span className="opacity-65">Class Average: </span>
               <span className="font-semibold">
                 {studentRank ? `${studentRank.averagePercent}%` : "—"}
               </span>
-            </div>
+            </div>}
             <div>
               <span className="opacity-65">Term Fee Balance: </span>
               <span className="font-semibold">
@@ -327,8 +336,8 @@ export default function ReportCardsView({
                 <tr className="border-b dark:border-slate-800">
                   <th className="py-2 pr-3">Subject</th>
                   <th className="py-2 pr-3">SBA</th>
-                  <th className="py-2 pr-3">Exam</th>
-                  <th className="py-2 pr-3">Final %</th>
+                  {portalPayload.classInfo?.stage !== "creche_kg" && <th className="py-2 pr-3">Exam</th>}
+                  {portalPayload.classInfo?.stage !== "creche_kg" && <th className="py-2 pr-3">Final %</th>}
                   <th className="py-2 pr-3">Grade</th>
                   <th className="py-2">Teacher Remark</th>
                 </tr>
@@ -343,12 +352,12 @@ export default function ReportCardsView({
                     <td className="py-2 pr-3 text-xs">
                       {sc.sbaScore}/{sc.sbaMaxScore}
                     </td>
-                    <td className="py-2 pr-3 text-xs">
+                    {portalPayload.classInfo?.stage !== "creche_kg" && <td className="py-2 pr-3 text-xs">
                       {sc.examScore}/{sc.examMaxScore}
-                    </td>
-                    <td className="py-2 pr-3 font-semibold">
+                    </td>}
+                    {portalPayload.classInfo?.stage !== "creche_kg" && <td className="py-2 pr-3 font-semibold">
                       {sc.percentScore}%
-                    </td>
+                    </td>}
                     <td className="py-2 pr-3">{sc.grade?.code ?? "-"}</td>
                     <td className="py-2 text-xs opacity-80">
                       {sc.teacherRemark || sc.grade?.remark || "—"}
@@ -357,7 +366,7 @@ export default function ReportCardsView({
                 ))}
                 {portalPayload.scores.length === 0 && (
                   <tr>
-                    <td colSpan={6} className="py-4 text-center opacity-70">
+                    <td colSpan={portalPayload.classInfo?.stage === "creche_kg" ? 4 : 6} className="py-4 text-center opacity-70">
                       No subject scores entered for this student in the selected term.
                     </td>
                   </tr>

@@ -414,7 +414,7 @@ describe("school engine — grading, ranking, fees, and roles", () => {
       DEFAULT_GRADING_SCHEME,
     );
     assert.equal(pct, 90);
-    assert.equal(resolveGradeBand(pct, DEFAULT_GRADING_SCHEME)?.code, "A");
+    assert.equal(resolveGradeBand(pct, DEFAULT_GRADING_SCHEME)?.code, "HP");
 
     const rankings = computeClassRankings(
       ["stu-1", "stu-2", "stu-3"],
@@ -484,7 +484,7 @@ describe("school engine — student portal payload", () => {
     assert.equal(payload.timetable.length, 1);
     assert.equal(payload.scores.length, 2);
     assert.equal(payload.scores[0].subjectName, "Mathematics");
-    assert.equal(payload.scores[1].grade?.code, "A");
+    assert.equal(payload.scores[1].grade?.code, "HP");
     assert.equal(payload.fees.billedGhs, 1200);
     assert.equal(payload.fees.discountGhs, 120);
     assert.equal(payload.fees.paidGhs, 500);

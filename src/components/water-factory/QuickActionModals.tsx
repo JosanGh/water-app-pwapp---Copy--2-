@@ -1,7 +1,15 @@
 import { useState } from "react";
 import type { FormEvent } from "react";
 import type { AppData, PaymentMethod } from "../../lib/types";
-import { uid, todayISO, fmtGHS } from "../../lib/helpers";
+import {
+  uid,
+  todayISO,
+  fmtGHS,
+  computeFinishedGoods,
+  computeManagerAcceptedRolls,
+  computeManagerAcceptedBags,
+  computeCashBreakdown,
+} from "../../lib/helpers";
 import { X, Droplet, ShoppingCart, Building } from "lucide-react";
 
 type ToastTone = "ok" | "warn" | "info";
@@ -9,7 +17,7 @@ type AppMutation = (
   updater: (prev: AppData) => AppData,
   title: string,
   details: string,
-) => void;
+) => void | boolean | Promise<void | boolean>;
 
 interface QuickActionModalsProps {
   modalType: "production" | "sale" | "deposit" | null;
@@ -18,6 +26,7 @@ interface QuickActionModalsProps {
   showToast: (msg: string, type?: ToastTone) => void;
   sessionName?: string;
   sessionId?: string;
+  sessionRole?: string;
   cashAvailable?: number;
 }
 
@@ -27,7 +36,27 @@ interface ModalFormProps {
   showToast: (msg: string, type?: ToastTone) => void;
   sessionName: string;
   sessionId?: string;
+  sessionRole: string;
   cashAvailable?: number;
+}
+
+function canManageFloor(role: string) {
+  return ["owner", "admin", "manager"].includes(role.toLowerCase());
+}
+
+async function saveQuickAction(
+  save: () => void | boolean | Promise<void | boolean>,
+  showToast: (msg: string, type?: ToastTone) => void,
+) {
+  try {
+    return (await save()) !== false;
+  } catch (error) {
+    showToast(
+      error instanceof Error ? error.message : "The record could not be saved.",
+      "warn",
+    );
+    return false;
+  }
 }
 
 export function QuickActionModals({
@@ -37,9 +66,17 @@ export function QuickActionModals({
   showToast,
   sessionName = "User",
   sessionId,
+  sessionRole = "",
   cashAvailable = 0,
 }: QuickActionModalsProps) {
   if (!modalType) return null;
+
+  const role = sessionRole.toLowerCase();
+  if (
+    (modalType === "production" && !canManageFloor(role)) ||
+    (modalType === "sale" && !["owner", "admin", "manager", "cashier"].includes(role)) ||
+    (modalType === "deposit" && !canManageFloor(role))
+  ) return null;
 
   return (
     <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/60 backdrop-blur-xs animate-in fade-in duration-200">
@@ -51,6 +88,7 @@ export function QuickActionModals({
             showToast={showToast}
             sessionName={sessionName}
             sessionId={sessionId}
+            sessionRole={role}
           />
         )}
         {modalType === "sale" && (
@@ -60,6 +98,7 @@ export function QuickActionModals({
             showToast={showToast}
             sessionName={sessionName}
             sessionId={sessionId}
+            sessionRole={role}
           />
         )}
         {modalType === "deposit" && (
@@ -69,6 +108,7 @@ export function QuickActionModals({
             showToast={showToast}
             sessionName={sessionName}
             sessionId={sessionId}
+            sessionRole={role}
             cashAvailable={cashAvailable}
           />
         )}
@@ -83,7 +123,9 @@ function ProductionRunModal({
   showToast,
   sessionName,
   sessionId,
+  sessionRole,
 }: ModalFormProps) {
+  const [busy, setBusy] = useState(false);
   const [date, setDate] = useState(todayISO());
   const [rollsUsed, setRollsUsed] = useState("");
   const [weightKg, setWeightKg] = useState("");
@@ -93,32 +135,55 @@ function ProductionRunModal({
   const [freeBags, setFreeBags] = useState("0");
   const [operator, setOperator] = useState(sessionName || "User");
 
-  const handleSubmit = (e: FormEvent<HTMLFormElement>) => {
+  const handleSubmit = async (e: FormEvent<HTMLFormElement>) => {
     e.preventDefault();
+    if (busy) return;
+    if (!canManageFloor(sessionRole)) {
+      showToast("Only a manager or owner can record production.", "warn");
+      return;
+    }
     const rolls = Number(rollsUsed);
     const kg = Number(weightKg);
     const bagsUsed = Number(packingBagsUsed);
     const produced = Number(bagsProduced);
-    const leak = Number(leakageBags) || 0;
-    const free = Number(freeBags) || 0;
+    const leak = Number(leakageBags);
+    const free = Number(freeBags);
 
     if (
       !Number.isFinite(rolls) ||
       !Number.isFinite(kg) ||
       !Number.isFinite(bagsUsed) ||
       !Number.isFinite(produced) ||
+      !Number.isFinite(leak) ||
+      !Number.isFinite(free) ||
+      ![rolls, bagsUsed, produced, leak, free].every(Number.isInteger) ||
       rolls <= 0 ||
       kg <= 0 ||
       bagsUsed <= 0 ||
-      produced <= 0
+      produced <= 0 ||
+      leak < 0 ||
+      free < 0 ||
+      leak + free > produced
     ) {
       showToast("Please enter valid roll and bag production numbers", "warn");
       return;
     }
 
-    mutate(
+    setBusy(true);
+    const saved = await saveQuickAction(() => mutate(
       (prev: AppData) => ({
         ...prev,
+        ...(() => {
+          const availableRolls = computeManagerAcceptedRolls(prev);
+          const availableBags = computeManagerAcceptedBags(prev);
+          if (rolls > availableRolls.rollsCount) {
+            throw new Error(`Cannot use more rolls than available (${availableRolls.rollsCount}).`);
+          }
+          if (bagsUsed > availableBags.remainingBags) {
+            throw new Error(`Cannot use more packing bags than available (${availableBags.remainingBags}).`);
+          }
+          return {};
+        })(),
         productionRuns: [
           {
             id: uid(),
@@ -127,10 +192,15 @@ function ProductionRunModal({
               hour: "2-digit",
               minute: "2-digit",
             }),
+            rollsUsedCount: rolls,
+            weightUsedKg: kg,
+            bagsUsedQty: bagsUsed,
+            actualBags: produced,
+            netAvailableBags: produced - leak - free,
             rollsUsed: rolls,
             weightKg: kg,
             packingBagsUsed: bagsUsed,
-            bagsProduced: produced,
+            bagsProduced: produced - leak - free,
             leakageBags: leak,
             freeBags: free,
             operator,
@@ -154,10 +224,13 @@ function ProductionRunModal({
       }),
       "Logged Production Run",
       `${produced} bags produced using ${rolls} rolls (${kg} kg)`,
-    );
+    ), showToast);
 
-    showToast(`Production run recorded: ${produced} bags produced!`);
-    onClose();
+    setBusy(false);
+    if (saved) {
+      showToast(`Production run recorded: ${produced - leak - free} sellable bags produced!`);
+      onClose();
+    }
   };
 
   return (
@@ -255,7 +328,7 @@ function ProductionRunModal({
         </div>
         <div>
           <label className="font-semibold text-emerald-700 dark:text-emerald-400 font-bold">
-            Bags Produced (Sellable)
+            Gross Bags Produced
           </label>
           <input
             type="number"
@@ -303,8 +376,8 @@ function ProductionRunModal({
         >
           Cancel
         </button>
-        <button type="submit" className="btn-primary flex-1">
-          Save Production Run
+        <button type="submit" disabled={busy} className="btn-primary flex-1 disabled:opacity-60">
+          {busy ? "Saving..." : "Save Production Run"}
         </button>
       </div>
     </form>
@@ -317,7 +390,9 @@ function SaleModal({
   showToast,
   sessionName,
   sessionId,
+  sessionRole,
 }: ModalFormProps) {
+  const [busy, setBusy] = useState(false);
   const [date, setDate] = useState(todayISO());
   const [customerName, setCustomerName] = useState("");
   const [bagsSold, setBagsSold] = useState("");
@@ -330,9 +405,28 @@ function SaleModal({
   const price = Number(unitPrice) || 0;
   const totalAmount = bags * price;
 
-  const handleSubmit = (e: FormEvent<HTMLFormElement>) => {
+  const handleSubmit = async (e: FormEvent<HTMLFormElement>) => {
     e.preventDefault();
-    if (bags <= 0 || !customerName.trim()) {
+    if (busy) return;
+    const role = sessionRole.toLowerCase();
+    const canVerify = role === "owner" || role === "manager";
+    if (!["owner", "admin", "manager", "cashier"].includes(role)) {
+      showToast("Your role cannot record sales.", "warn");
+      return;
+    }
+    const leakage = Number(leakageBags);
+    const free = Number(freeBags);
+    if (
+      !Number.isInteger(bags) ||
+      !Number.isFinite(price) ||
+      !Number.isInteger(leakage) ||
+      !Number.isInteger(free) ||
+      bags <= 0 ||
+      price <= 0 ||
+      leakage < 0 ||
+      free < 0 ||
+      !customerName.trim()
+    ) {
       showToast("Enter valid customer name and bags sold", "warn");
       return;
     }
@@ -341,9 +435,19 @@ function SaleModal({
     const momoAmount = paymentMethod === "Mobile Money" ? totalAmount : 0;
     const bankAmount = paymentMethod === "Bank Deposit" ? totalAmount : 0;
 
-    mutate(
+    setBusy(true);
+    const now = new Date().toISOString();
+    const saved = await saveQuickAction(() => mutate(
       (prev: AppData) => ({
         ...prev,
+        ...(() => {
+          const available = computeFinishedGoods(prev).availableForSale;
+          const totalDeducted = bags + leakage + free;
+          if (totalDeducted > available) {
+            throw new Error(`Cannot deduct more bags than available in stock (${available} bags).`);
+          }
+          return {};
+        })(),
         sales: [
           {
             id: uid(),
@@ -356,12 +460,19 @@ function SaleModal({
             bagsSold: bags,
             unitPrice: price,
             totalAmount,
+            amountPaid: totalAmount,
+            amountDue: 0,
             paymentMethod,
             cashAmount,
             momoAmount,
             bankAmount,
-            leakageBags: Number(leakageBags) || 0,
-            freeBags: Number(freeBags) || 0,
+            leakageBags: leakage,
+            freeBags: free,
+            verificationStatus: canVerify ? "verified" : "pending",
+            verifiedBy: canVerify ? sessionName || "Manager" : null,
+            verifiedByUserId: canVerify ? sessionId || null : null,
+            verifiedAt: canVerify ? now : null,
+            verifiedAmount: canVerify ? totalAmount : null,
             recordedBy: sessionName || "User",
             recordedByUserId: sessionId,
           },
@@ -370,10 +481,15 @@ function SaleModal({
       }),
       "Logged Sachet Sale",
       `${bags} bags sold to ${customerName} for ${fmtGHS(totalAmount)} via ${paymentMethod}`,
-    );
+    ), showToast);
 
-    showToast(`Sale recorded: ${bags} bags for ${fmtGHS(totalAmount)}!`);
-    onClose();
+    setBusy(false);
+    if (saved) {
+      showToast(canVerify
+        ? `Sale recorded and verified: ${bags} bags for ${fmtGHS(totalAmount)}!`
+        : `Sale submitted for manager verification: ${bags} bags for ${fmtGHS(totalAmount)}!`);
+      onClose();
+    }
   };
 
   return (
@@ -515,8 +631,8 @@ function SaleModal({
         >
           Cancel
         </button>
-        <button type="submit" className="btn-primary flex-1">
-          Record Sale
+        <button type="submit" disabled={busy} className="btn-primary flex-1 disabled:opacity-60">
+          {busy ? "Saving..." : "Record Sale"}
         </button>
       </div>
     </form>
@@ -530,7 +646,9 @@ function DepositModal({
   sessionName,
   sessionId,
   cashAvailable = 0,
+  sessionRole,
 }: ModalFormProps) {
+  const [busy, setBusy] = useState(false);
   const [date, setDate] = useState(todayISO());
   const [amount, setAmount] = useState("");
   const [bankName, setBankName] = useState("");
@@ -538,8 +656,13 @@ function DepositModal({
 
   const hasCash = Math.round(cashAvailable * 100) > 0;
 
-  const handleSubmit = (e: FormEvent<HTMLFormElement>) => {
+  const handleSubmit = async (e: FormEvent<HTMLFormElement>) => {
     e.preventDefault();
+    if (busy) return;
+    if (!canManageFloor(sessionRole)) {
+      showToast("Only a manager or owner can record bank deposits.", "warn");
+      return;
+    }
     const amt = Number(amount);
     if (!Number.isFinite(amt) || amt <= 0 || !bankName.trim()) {
       showToast("Enter a positive deposit amount", "warn");
@@ -554,9 +677,17 @@ function DepositModal({
       return;
     }
 
-    mutate(
+    setBusy(true);
+    const saved = await saveQuickAction(() => mutate(
       (prev: AppData) => ({
         ...prev,
+        ...(() => {
+          const available = computeCashBreakdown(prev).verifiedCashOnHand;
+          if (amt > available) {
+            throw new Error(`Deposit (${fmtGHS(amt)}) exceeds verified cash on hand (${fmtGHS(available)}).`);
+          }
+          return {};
+        })(),
         bankDeposits: [
           {
             id: uid(),
@@ -573,10 +704,13 @@ function DepositModal({
       }),
       "Logged Bank Deposit",
       `${fmtGHS(amt)} deposited into ${bankName} (Ref: ${reference})`,
-    );
+    ), showToast);
 
-    showToast(`Bank deposit of ${fmtGHS(amt)} recorded!`);
-    onClose();
+    setBusy(false);
+    if (saved) {
+      showToast(`Bank deposit of ${fmtGHS(amt)} recorded!`);
+      onClose();
+    }
   };
 
   return (
@@ -678,8 +812,8 @@ function DepositModal({
         >
           Cancel
         </button>
-        <button type="submit" disabled={!hasCash} className="btn-primary flex-1 disabled:opacity-50">
-          Record Bank Deposit
+        <button type="submit" disabled={!hasCash || busy} className="btn-primary flex-1 disabled:opacity-50">
+          {busy ? "Saving..." : "Record Bank Deposit"}
         </button>
       </div>
     </form>

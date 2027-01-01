@@ -346,3 +346,338 @@
     transition: none;
   }
 }
+
+/* School workspace shell and dashboard details */
+.school-workspace-header {
+  position: relative;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 1rem;
+  overflow: hidden;
+  padding: 0.95rem 1.5rem;
+  border: 1px solid rgba(20, 125, 137, 0.16);
+  border-radius: 1.25rem;
+  background: linear-gradient(115deg, #ffffff 0%, #f3fbfa 100%);
+  box-shadow: 0 8px 26px rgba(17, 54, 62, 0.07);
+}
+
+.school-workspace-header::before {
+  position: absolute;
+  inset: 0 0 auto;
+  height: 4px;
+  background: linear-gradient(90deg, #0b3b45, #1c9c9c 60%, #81d6b4);
+  content: "";
+}
+
+.school-workspace-brand {
+  display: flex;
+  min-width: 0;
+  align-items: center;
+  gap: 1rem;
+}
+
+.school-workspace-brandmark {
+  display: grid;
+  width: 3.5rem;
+  height: 3.5rem;
+  flex: 0 0 auto;
+  place-items: center;
+  overflow: hidden;
+  border: 1px solid #c5e4e2;
+  border-radius: 0.95rem;
+  color: #0b5962;
+  background: linear-gradient(145deg, #e8fbf7, #d7f3ef);
+  box-shadow: 0 5px 14px rgba(13, 101, 112, 0.12);
+}
+
+.school-workspace-kicker {
+  margin: 0;
+  color: #147d89;
+  font-size: 0.625rem;
+  font-weight: 800;
+  letter-spacing: 0.2em;
+  text-transform: uppercase;
+}
+
+.school-workspace-name {
+  margin: 0.15rem 0 0;
+  overflow: hidden;
+  color: #102e35;
+  font-size: clamp(1.2rem, 2vw, 1.55rem);
+  font-weight: 850;
+  letter-spacing: -0.035em;
+  line-height: 1.15;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.school-workspace-motto {
+  margin: 0.2rem 0 0;
+  overflow: hidden;
+  color: #687e82;
+  font-size: 0.75rem;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.school-workspace-role {
+  padding: 0.42rem 0.8rem;
+  border: 1px solid #c8e8e4;
+  border-radius: 999px;
+  color: #11656e;
+  background: linear-gradient(135deg, #effdfa, #e1f5f1);
+  font-size: 0.67rem;
+  font-weight: 800;
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
+}
+
+.school-student-portal .school-portal-metric {
+  position: relative;
+  overflow: hidden;
+  min-height: 7.5rem;
+  padding: 1rem 1.1rem;
+  border: 1px solid #d8e6ec;
+  border-radius: 1.25rem;
+  background: linear-gradient(145deg, #fff 0%, #f3f9fb 100%);
+  box-shadow: 0 8px 22px rgb(8 47 73 / 5%);
+  transition: transform 160ms ease, box-shadow 160ms ease;
+}
+
+.school-student-portal .school-portal-metric:hover {
+  transform: translateY(-2px);
+  box-shadow: 0 14px 28px rgb(8 47 73 / 9%);
+}
+
+.school-student-portal .school-portal-metric::before {
+  position: absolute;
+  inset: 0 auto 0 0;
+  width: 3px;
+  background: linear-gradient(#0e7490, #14b8a6);
+  content: "";
+}
+
+.school-student-portal .school-portal-metric > div:first-child {
+  color: #537181;
+  font-size: 0.65rem;
+  font-weight: 800;
+  letter-spacing: 0.09em;
+}
+
+.school-student-portal .school-portal-panel {
+  padding: 1.1rem;
+  border: 1px solid #d8e6ec;
+  border-radius: 1.25rem;
+  background: linear-gradient(150deg, #fff, #f8fbfc);
+  box-shadow: 0 8px 22px rgb(8 47 73 / 4%);
+}
+
+.school-student-portal .school-portal-panel h3 {
+  color: #123d52;
+  font-size: 0.9rem;
+  font-weight: 800;
+}
+
+.dark .school-student-portal .school-portal-metric,
+.dark .school-student-portal .school-portal-panel {
+  border-color: #294d59;
+  background: linear-gradient(145deg, #102c39, #0d2532);
+  box-shadow: 0 8px 22px rgb(0 0 0 / 12%);
+}
+
+.dark .school-student-portal .school-portal-metric > div:first-child,
+.dark .school-student-portal .school-portal-panel h3 {
+  color: #a8d7dd;
+}
+
+@media (max-width: 640px) {
+  .school-portal-id-card {
+    width: 100% !important;
+  }
+}
+
+.school-hero-orb {
+  position: absolute;
+  z-index: -1;
+  border-radius: 999px;
+  filter: blur(1.5rem);
+  pointer-events: none;
+}
+
+.school-hero-orb--top {
+  top: -4rem;
+  right: -4rem;
+  width: 14rem;
+  height: 14rem;
+  background: rgba(127, 237, 218, 0.16);
+}
+
+.school-hero-orb--bottom {
+  bottom: -5rem;
+  left: 32%;
+  width: 12rem;
+  height: 12rem;
+  background: rgba(110, 231, 183, 0.1);
+}
+
+.school-workspace .rounded-2xl.border {
+  border-color: #dce7e8;
+  box-shadow: 0 6px 22px rgba(17, 54, 62, 0.045);
+}
+
+.school-workspace h2:not(.school-hero-title),
+.school-workspace h3 {
+  letter-spacing: -0.018em;
+}
+
+.school-workspace [role="status"] {
+  border-radius: 0.9rem;
+  box-shadow: 0 4px 14px rgba(17, 54, 62, 0.045);
+}
+
+.school-workspace button {
+  transition:
+    transform 140ms ease,
+    box-shadow 140ms ease,
+    filter 140ms ease;
+}
+
+.school-workspace button:hover:not(:disabled) {
+  filter: saturate(1.08);
+}
+
+.school-workspace button:active:not(:disabled) {
+  transform: translateY(1px);
+}
+
+.school-workspace button:focus-visible,
+.school-workspace input:focus-visible,
+.school-workspace select:focus-visible,
+.school-workspace textarea:focus-visible {
+  outline: 3px solid rgba(28, 140, 158, 0.28);
+  outline-offset: 2px;
+}
+
+.school-workspace .school-metric-card:nth-child(1) {
+  border-top-color: #53c6bf !important;
+}
+
+.school-workspace .school-metric-card:nth-child(2) {
+  border-top-color: #59bf92 !important;
+}
+
+.school-workspace .school-metric-card:nth-child(3) {
+  border-top-color: #e8ae52 !important;
+}
+
+.school-workspace .school-metric-card:nth-child(4) {
+  border-top-color: #9d8be0 !important;
+}
+
+.dark .school-workspace-header {
+  border-color: #29444a;
+  background: linear-gradient(115deg, #13262b 0%, #172f34 100%);
+  box-shadow: 0 8px 28px rgba(0, 0, 0, 0.18);
+}
+
+.dark .school-workspace-brandmark {
+  border-color: #35575d;
+  color: #9ce8df;
+  background: linear-gradient(145deg, #193c42, #17343a);
+}
+
+.dark .school-workspace-kicker {
+  color: #82d5ce;
+}
+
+.dark .school-workspace-name {
+  color: #f0f8f7;
+}
+
+.dark .school-workspace-motto {
+  color: #a0b5b8;
+}
+
+.dark .school-workspace-role {
+  border-color: #31575b;
+  color: #a9e4dc;
+  background: #19383e;
+}
+
+.dark .school-workspace .rounded-2xl.border {
+  border-color: #29444a;
+}
+
+@media (max-width: 640px) {
+  .school-workspace-header {
+    gap: 0.75rem;
+    padding: 0.85rem 1rem;
+  }
+
+  .school-workspace-brand {
+    gap: 0.7rem;
+  }
+
+  .school-workspace-brandmark {
+    width: 3rem;
+    height: 3rem;
+  }
+
+  .school-workspace-role {
+    margin-left: 3.7rem;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .school-workspace button {
+    transition: none;
+  }
+}
+
+@media print {
+  body * {
+    visibility: hidden !important;
+  }
+
+  #school-student-id-card,
+  #school-student-id-card * {
+    visibility: visible !important;
+  }
+
+  #school-student-id-card {
+    position: fixed !important;
+    inset: 12mm auto auto 12mm !important;
+    width: 90mm !important;
+    max-width: 90mm !important;
+    box-shadow: none !important;
+    print-color-adjust: exact;
+    -webkit-print-color-adjust: exact;
+  }
+
+  #school-report-card-print,
+  #school-report-card-print * {
+    visibility: visible !important;
+  }
+
+  #school-report-card-print {
+    position: absolute !important;
+    inset: 0 !important;
+    width: 100% !important;
+    max-width: none !important;
+    margin: 0 !important;
+    padding: 0 !important;
+    border: 0 !important;
+    color: #111827 !important;
+    background: #fff !important;
+    box-shadow: none !important;
+    print-color-adjust: exact;
+    -webkit-print-color-adjust: exact;
+  }
+
+  @page {
+    size: A4 portrait;
+    margin: 12mm;
+  }
+}

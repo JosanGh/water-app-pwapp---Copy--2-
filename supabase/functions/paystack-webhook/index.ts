@@ -122,7 +122,7 @@ Deno.serve(async (request) => {
       console.error("Could not load payment attempt for webhook.", lookupError);
       return json(500, { error: "Could not load payment attempt." });
     }
-    let paymentKind: "subscription" | "branch_addon" = "subscription";
+    let paymentKind: "subscription" | "branch_addon" | "workspace_payments" = "subscription";
     let attempt = subscriptionAttempt;
     if (!attempt) {
       const { data: branchAttempt, error: branchLookupError } = await supabase
@@ -137,6 +137,21 @@ Deno.serve(async (request) => {
       if (branchAttempt) {
         paymentKind = "branch_addon";
         attempt = branchAttempt;
+      }
+    }
+    if (!attempt) {
+      const { data: paymentsAttempt, error: paymentsLookupError } = await supabase
+        .from("workspace_payments_addon_attempts")
+        .select("reference, amount_minor, currency, status")
+        .eq("reference", reference)
+        .maybeSingle();
+      if (paymentsLookupError) {
+        console.error("Could not load Payments add-on attempt.", paymentsLookupError);
+        return json(500, { error: "Could not load payment attempt." });
+      }
+      if (paymentsAttempt) {
+        paymentKind = "workspace_payments";
+        attempt = paymentsAttempt;
       }
     }
     if (!attempt) return json(404, { error: "Unknown payment reference." });
@@ -164,7 +179,9 @@ Deno.serve(async (request) => {
     const { error: finalizeError } = await supabase.rpc(
       paymentKind === "branch_addon"
         ? "finalize_workspace_branch_addon_payment"
-        : "finalize_workspace_subscription_payment",
+        : paymentKind === "workspace_payments"
+          ? "finalize_workspace_payments_addon_payment"
+          : "finalize_workspace_subscription_payment",
       {
         p_reference: reference,
         p_gateway_transaction_id: String(paid.id),

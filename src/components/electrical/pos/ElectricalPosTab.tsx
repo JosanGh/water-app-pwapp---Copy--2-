@@ -1,6 +1,7 @@
 import {
   memo,
   useCallback,
+  useEffect,
   useMemo,
   useRef,
   useState,
@@ -28,6 +29,8 @@ import type {
   ElectricalSaleRecord,
   ElectricalUnitMode,
 } from "../types";
+import PaystackMomoTender from "../../payout/PaystackMomoTender";
+import { useWorkspacePaymentsAccess } from "../../payout/useWorkspacePaymentsAccess";
 
 interface ElectricalPosTabProps {
   products: ElectricalProduct[];
@@ -44,6 +47,7 @@ interface ElectricalPosTabProps {
   ) => boolean | void | Promise<boolean | void>;
   onSaveQuote: (quote: ElectricalQuote) => void;
   showToast?: (msg: string, tone?: "ok" | "warn") => void;
+  organizationId?: string;
 }
 
 export const ElectricalPosTab = memo(function ElectricalPosTab({
@@ -57,6 +61,7 @@ export const ElectricalPosTab = memo(function ElectricalPosTab({
   onCompleteSale,
   onSaveQuote,
   showToast,
+  organizationId,
 }: ElectricalPosTabProps) {
   const [search, setSearch] = useState("");
   const [category, setCategory] = useState("all");
@@ -72,6 +77,9 @@ export const ElectricalPosTab = memo(function ElectricalPosTab({
   const [projectName, setProjectName] = useState("");
   const checkoutLock = useRef(false);
   const [checkoutPending, setCheckoutPending] = useState(false);
+  const [paystackMomoReference, setPaystackMomoReference] = useState("");
+  const checkoutFormRef = useRef<HTMLFormElement>(null);
+  const { active: paymentsActive } = useWorkspacePaymentsAccess(organizationId, "electrical-shop");
 
   const productsById = useMemo(
     () => new Map(products.map((p) => [p.id, p])),
@@ -211,6 +219,8 @@ export const ElectricalPosTab = memo(function ElectricalPosTab({
       ),
     [cart, discountInput, taxRatePercent],
   );
+  useEffect(() => { setPaystackMomoReference(""); }, [cart, totals.totalAmount]);
+  useEffect(() => { if (payMethod !== "Paystack MoMo") setPaystackMomoReference(""); }, [payMethod]);
 
   const clearForm = () => {
     setCart([]);
@@ -281,6 +291,12 @@ export const ElectricalPosTab = memo(function ElectricalPosTab({
         return;
       }
       momoAmount = totals.totalAmount;
+    } else if (payMethod === "Paystack MoMo") {
+      if (!paystackMomoReference) {
+        showToast?.("Verify the Paystack MoMo payment before recording this sale.", "warn");
+        return;
+      }
+      momoAmount = totals.totalAmount;
     } else if (payMethod === "Split") {
       cashAmount = roundMoney(Number(splitCash));
       momoAmount = roundMoney(Number(splitMomo));
@@ -336,12 +352,12 @@ export const ElectricalPosTab = memo(function ElectricalPosTab({
       totalAmount: totals.totalAmount,
       costOfGoods: totals.costOfGoods,
       grossProfit: totals.grossProfit,
-      method: payMethod,
+      method: payMethod === "Paystack MoMo" ? "Mobile Money" : payMethod,
       cashAmount,
       cashTendered: recordedCashTendered,
       changeDue,
       momoAmount,
-      momoReference: momoReference.trim() || undefined,
+      momoReference: (payMethod === "Paystack MoMo" ? paystackMomoReference : momoReference.trim()) || undefined,
       balanceDue,
       customerName: customerName.trim() || undefined,
       customerPhone: customerPhone.trim() || undefined,
@@ -530,6 +546,7 @@ export const ElectricalPosTab = memo(function ElectricalPosTab({
 
       {/* Invoice / Quote Builder */}
       <form
+        ref={checkoutFormRef}
         onSubmit={handleCheckout}
         className="bg-white dark:bg-[#132025] p-4 rounded-2xl border border-[#DDE3DA] dark:border-[#24363D] space-y-3 flex flex-col"
       >
@@ -637,11 +654,13 @@ export const ElectricalPosTab = memo(function ElectricalPosTab({
             >
               <option value="Cash">Cash</option>
               <option value="Mobile Money">Mobile Money</option>
+                  {paymentsActive && <option value="Paystack MoMo">Paystack MoMo</option>}
               <option value="Split">Split (Cash + MoMo)</option>
               <option value="Credit">Contractor Credit</option>
             </select>
           </div>
 
+          {payMethod === "Paystack MoMo" && <PaystackMomoTender key={`${totals.totalAmount}:${cart.length}`} active={paymentsActive} organizationId={organizationId || ""} productId="electrical-shop" amountGhs={totals.totalAmount} description="Electrical shop POS sale" onVerified={(reference: string) => { setPaystackMomoReference(reference); window.setTimeout(() => checkoutFormRef.current?.requestSubmit(), 0); }} />}
           {(payMethod === "Mobile Money" || payMethod === "Split") && (
             <input
               value={momoReference}

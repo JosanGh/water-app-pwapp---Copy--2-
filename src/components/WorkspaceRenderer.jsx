@@ -2,10 +2,12 @@
 import { Component, lazy, Suspense } from "react";
 import { hasPermission } from "../config/roles";
 import { PRODUCTS } from "../config/products";
-import { isRouteAllowedForRole } from "./school/engine.ts";
+import { resolveGuardedSchoolRoute } from "./WorkspaceRouteUtils";
 import { TermsAndPolicy } from "./water-factory/TermsAndPolicy";
 import { WorkspaceSubscriptionSettings } from "./subscriptions/WorkspaceSubscriptionProvider";
 import { WorkspaceBranches } from "./WorkspaceBranches";
+import { WaterDepot } from "./water-factory/WaterDepot";
+import { getSchoolStateForRole, mergeSchoolRoleUpdate } from "./school/engine.ts";
 
 // Keep workspace dashboards lazy-loaded. The browser loads a dashboard
 // only when its workspace/page is actually rendered.
@@ -80,18 +82,7 @@ const SchoolDashboard = lazy(() => import("./school/SchoolDashboard.tsx"));
 const ChurchDashboard = lazy(() =>
   import("./church/ChurchDashboard"),
 );
-
-export function resolveGuardedSchoolRoute(requestedPage, userRole) {
-  if (userRole === "student") {
-    return "school:portal";
-  }
-
-  if (isRouteAllowedForRole(requestedPage, userRole)) {
-    return requestedPage;
-  }
-
-  return "school:overview";
-}
+const WorkspacePaymentsPage = lazy(() => import("./payout/WorkspacePaymentsPage"));
 
 export function SchoolWorkspaceOutlet(props) {
   const safePage = resolveGuardedSchoolRoute(
@@ -107,7 +98,16 @@ export function SchoolWorkspaceOutlet(props) {
         </div>
       }
     >
-      <SchoolDashboard {...props} activePage={safePage} />
+      {safePage === "school:payments" ? (
+        <WorkspacePaymentsPage
+          organizationId={props.organizationId}
+          organizationName={props.organizationName}
+          productId="school"
+          userRole={props.userRole}
+        >
+          <SchoolDashboard {...props} activePage={safePage} />
+        </WorkspacePaymentsPage>
+      ) : <SchoolDashboard {...props} activePage={safePage} />}
     </Suspense>
   );
 }
@@ -229,7 +229,12 @@ export function WorkspaceRenderer({
             </div>
           }
         >
-          {activePage === "workspace:branches" && session.role === "owner" && (
+          {activePage === "workspace:branches" && organization.productId === PRODUCTS.water.id &&
+            (session.role === "owner" || session.role === "manager") && (
+              <WaterDepot data={data} mutate={mutate} session={session} showToast={showToast} />
+            )}
+
+          {activePage === "workspace:branches" && organization.productId !== PRODUCTS.water.id && session.role === "owner" && (
             <WorkspaceBranches
               data={data}
               mutate={mutate}
@@ -237,6 +242,17 @@ export function WorkspaceRenderer({
               showToast={showToast}
             />
           )}
+
+          {activePage === "workspace:payments" &&
+            organization.productId !== PRODUCTS.school.id &&
+            (session.role === "owner" || session.role === "manager" || organization.productId === PRODUCTS.church.id) && (
+              <WorkspacePaymentsPage
+                organizationId={organization.id}
+                organizationName={organization.name}
+                productId={organization.productId}
+                userRole={session.role}
+              />
+            )}
 
           {activePage === "dashboard" &&
             hasPermission(session.role, "dashboard") && (
@@ -279,6 +295,7 @@ export function WorkspaceRenderer({
                 mutate={mutate}
                 session={session}
                 showToast={showToast}
+                organizationId={organization?.id}
               />
             )}
 
@@ -389,11 +406,24 @@ export function WorkspaceRenderer({
           {organization.productId === PRODUCTS.school?.id &&
             activePage.startsWith("school:") && (
               <SchoolWorkspaceOutlet
+                organizationId={organization.id}
+                organizationName={organization.name}
                 activePage={activePage}
                 userRole={session.role}
-                currentStudentId={session.studentId}
+                currentStudentId={session.studentId || data.school.students.find((student) =>
+                  session.role === "student" &&
+                  student.portalUsername?.trim().toLowerCase() === session.email?.trim().toLowerCase()
+                )?.id}
                 actorLabel={session.name || session.email}
-                schoolState={data.school}
+                schoolState={getSchoolStateForRole(
+                  data.school,
+                  session.role,
+                  session.studentId || data.school.students.find((student) =>
+                    session.role === "student" &&
+                    student.portalUsername?.trim().toLowerCase() === session.email?.trim().toLowerCase()
+                  )?.id,
+                )}
+                workspaceBranches={(data.settings?.workspaceBranches || []).filter((branch) => branch?.id && branch.status === "active")}
                 onUpdateState={(
                   updater,
                   auditAction = "Updated school records",
@@ -401,7 +431,14 @@ export function WorkspaceRenderer({
                   mutate(
                     (prev) => ({
                       ...prev,
-                      school: updater(prev.school),
+                    school: (() => {
+                      const studentId = session.studentId || prev.school.students.find((student) =>
+                        session.role === "student" &&
+                        student.portalUsername?.trim().toLowerCase() === session.email?.trim().toLowerCase()
+                      )?.id;
+                      const before = getSchoolStateForRole(prev.school, session.role, studentId);
+                      return mergeSchoolRoleUpdate(prev.school, before, updater(before));
+                    })(),
                     }),
                     auditAction,
                     organization.name,

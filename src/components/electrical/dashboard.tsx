@@ -36,6 +36,7 @@ import { ElectricalStockPage } from "./inventory/ElectricalStockPage";
 import { ElectricalQuotesCashbookTab } from "./cashbook/ElectricalQuotesCashbookTab";
 import { ElectricalSettingsTab } from "./settings/ElectricalSettingsTab";
 import { ElectricalReceiptModal } from "./receipts/ElectricalReceiptModal";
+import { BranchReportView, BranchTransferDesk, type BranchStockTransfer } from "../common/BranchOperations";
 
 const DEFAULT_ELECTRICAL_CATEGORIES = [
   "Cables & Wires",
@@ -329,7 +330,7 @@ export function ElectricalShopDashboard({
     ? ["pos"]
     : isCashierOnly
       ? ["pos", "quotes", "sales", "cashbook"]
-      : ["pos", "inventory", "stock", "quotes", "sales", "cashbook", "settings"];
+      : ["pos", "inventory", "stock", "quotes", "sales", "cashbook", "reports", "settings", ...(isOwner ? ["transfers" as const] : [])];
   const requestedTab = activeSection || internalTab;
   const currentTab: ElectricalTabId = allowedElectricalTabs.includes(requestedTab)
     ? requestedTab
@@ -354,9 +355,12 @@ export function ElectricalShopDashboard({
   const isMigrationLocked =
     syncStatus === "migration_required" || syncStatus === "legacy_conflict";
 
-  const catalog: ElectricalProduct[] = Array.isArray(data?.settings?.electricalProducts)
-    ? data.settings.electricalProducts
-    : [];
+  const catalog: ElectricalProduct[] = useMemo(
+    () => Array.isArray(data?.settings?.electricalProducts)
+      ? data.settings.electricalProducts
+      : [],
+    [data?.settings?.electricalProducts],
+  );
   const products: ElectricalProduct[] = useMemo(
     () => getElectricalProductsForBranch(catalog, activeBranchId, MAIN_BRANCH_ID),
     [catalog, activeBranchId],
@@ -602,6 +606,12 @@ export function ElectricalShopDashboard({
     ...(canManageShop
       ? [{ id: "stock" as const, label: "Stock & Intake", icon: Boxes }]
       : []),
+    ...(canManageShop
+      ? [{ id: "reports" as const, label: "Branch Report", icon: FileText }]
+      : []),
+    ...(isOwner && activeBranchId === MAIN_BRANCH_ID
+      ? [{ id: "transfers" as const, label: "Main Transfer Desk", icon: Package }]
+      : []),
     ...(!isDriverOnly
       ? [
           { id: "quotes" as const, label: "Proforma Quotes", icon: FileText },
@@ -613,6 +623,71 @@ export function ElectricalShopDashboard({
       ? [{ id: "settings" as const, label: "Shop Settings", icon: Settings }]
       : []),
   ];
+
+  const branchTransfers: BranchStockTransfer[] = Array.isArray(data?.branchStockTransfers)
+    ? data.branchStockTransfers.filter((transfer: BranchStockTransfer) =>
+        transfer?.fromBranchId === activeBranchId || transfer?.toBranchId === activeBranchId || isOwner,
+      )
+    : [];
+  const reportItems = products.map((product) => ({
+    name: product.name,
+    stockQty: Number(product.stockQty) || 0,
+    costPrice: Number(product.costPrice) || 0,
+    reorderLevel: Number(product.reorderLevel) || 0,
+  }));
+  const transferItems = catalog.map((product: ElectricalProduct) => ({
+    id: product.id,
+    productId: product.id,
+    name: product.name,
+    unit: product.baseUnit,
+    stockByBranch: product.stockByBranch || { [MAIN_BRANCH_ID]: Number(product.stockQty) || 0 },
+  }));
+
+  const postBranchStockTransfer = (input: {
+    itemId: string; fromBranchId: string; toBranchId: string; quantity: number; reference?: string; notes?: string;
+  }) => {
+    if (!isOwner || activeBranchId !== MAIN_BRANCH_ID || !mutate || input.fromBranchId === input.toBranchId) return;
+    const item = catalog.find((product: ElectricalProduct) => product.id === input.itemId);
+    const sourceStock = Number(item?.stockByBranch?.[input.fromBranchId] ?? (input.fromBranchId === MAIN_BRANCH_ID ? item?.stockQty : 0)) || 0;
+    const quantity = roundQty(input.quantity);
+    if (!item || quantity <= 0 || quantity > sourceStock) {
+      showToast("Source branch stock is insufficient. Refresh and try again.", "warn");
+      return;
+    }
+    const branchName = (id: string) => branchOptions.find((branch) => branch.id === id)?.name || id;
+    const transfer: BranchStockTransfer = {
+      id: globalThis.crypto?.randomUUID?.() || `bst-${Date.now()}`,
+      productId: item.id,
+      productName: item.name,
+      quantity,
+      unit: item.baseUnit,
+      fromBranchId: input.fromBranchId,
+      toBranchId: input.toBranchId,
+      fromBranchName: branchName(input.fromBranchId),
+      toBranchName: branchName(input.toBranchId),
+      reference: input.reference,
+      notes: input.notes,
+      createdAt: new Date().toISOString(),
+      createdByName: userName,
+    };
+    mutate((prev) => {
+      const products = (prev.settings?.electricalProducts || []) as ElectricalProduct[];
+      const current = products.find((product) => product.id === item.id);
+      if (!current) return prev;
+      const balances = { ...(current.stockByBranch || { [MAIN_BRANCH_ID]: Number(current.stockQty) || 0 }) };
+      if ((Number(balances[input.fromBranchId]) || 0) < quantity) return prev;
+      balances[input.fromBranchId] = roundQty((Number(balances[input.fromBranchId]) || 0) - quantity);
+      balances[input.toBranchId] = roundQty((Number(balances[input.toBranchId]) || 0) + quantity);
+      return {
+        ...prev,
+        settings: { ...prev.settings, electricalProducts: products.map((product) => product.id === item.id
+          ? { ...product, stockByBranch: balances, stockQty: roundQty(Number(balances[MAIN_BRANCH_ID]) || 0) }
+          : product) },
+        branchStockTransfers: [transfer, ...(prev.branchStockTransfers || [])],
+      };
+    }, "Transferred Electrical Shop Branch Stock", `${item.name}: ${quantity} ${item.baseUnit}, ${transfer.fromBranchName} to ${transfer.toBranchName}`);
+    showToast(`Transferred ${quantity} ${item.baseUnit} of ${item.name}.`);
+  };
 
   if (!isOwner && branchAccessStatus !== "ready" && branchAccessStatus !== "offline") {
     return (
@@ -763,6 +838,7 @@ export function ElectricalShopDashboard({
             onCompleteSale={handleCompleteSale}
             onSaveQuote={handleSaveQuote}
             showToast={showToast}
+            organizationId={organization?.id}
           />
         </TabBoundary>
       )}
@@ -794,6 +870,21 @@ export function ElectricalShopDashboard({
             showToast={showToast}
           />
         </TabBoundary>
+      )}
+
+      {currentTab === "reports" && canManageShop && (
+        <TabBoundary key={`reports:${activeBranchId}`} tabName="Branch Report">
+          <BranchReportView branchName={activeLocationName} branchId={activeBranchId} items={reportItems} sales={sales} expenses={expenses} transfers={branchTransfers} />
+        </TabBoundary>
+      )}
+
+      {currentTab === "transfers" && isOwner && activeBranchId === MAIN_BRANCH_ID && (
+        <TabBoundary key="main-transfer-desk" tabName="Main Transfer Desk">
+          <BranchTransferDesk branches={branchOptions} items={transferItems} transfers={branchTransfers} locked={isMigrationLocked} onTransfer={postBranchStockTransfer} />
+        </TabBoundary>
+      )}
+      {currentTab === "transfers" && (!isOwner || activeBranchId !== MAIN_BRANCH_ID) && (
+        <section role="alert" className="rounded-2xl border border-indigo-200 bg-indigo-50 p-5 text-sm text-indigo-950 dark:border-indigo-900 dark:bg-indigo-950/40 dark:text-indigo-100"><h2 className="font-bold">Main-only transfer desk</h2><p className="mt-1">Select Main as the active branch to post or review cross-branch stock transfers.</p></section>
       )}
 
       {(currentTab === "quotes" ||

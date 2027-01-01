@@ -159,6 +159,7 @@ export interface AppData {
   rollTypes: RollType[];
   bagTypes: BagType[];
   bagUsage: BagUsage[];
+  waterDepotMovements?: WaterDepotMovement[];
   debtPayments: DebtPayment[];
   lastMidnightCheck?: string; // YYYY-MM-DD
 }
@@ -177,6 +178,29 @@ export interface CompanySettings {
   lowStockRollKg: number;
   lowStockBagQty: number;
   lowStockFinishedBags: number;
+  waterDepots?: Array<{
+    id: string;
+    name: string;
+    address?: string;
+    active: boolean;
+    createdAt: string;
+  }>;
+}
+
+export interface WaterDepotMovement {
+  id: string;
+  depotId: string;
+  direction: "in" | "out";
+  itemName: string;
+  itemCategory: "other" | "finished_goods";
+  quantity: number;
+  unit: string;
+  counterparty: string;
+  notes?: string;
+  date: string;
+  createdAt: string;
+  recordedBy: string;
+  recordedByUserId?: string;
 }
 
 export interface BusinessDetails {

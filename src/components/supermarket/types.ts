@@ -4,6 +4,7 @@ export type SaleUnitMode = "base" | "pack";
 export type SupermarketPaymentMethod =
   | "Cash"
   | "Mobile Money"
+  | "Paystack MoMo"
   | "Split"
   | "Credit";
 

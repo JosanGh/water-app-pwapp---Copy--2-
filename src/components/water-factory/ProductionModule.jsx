@@ -22,6 +22,8 @@ import {
   getUserBagTypes,
 } from "../../lib/helpers";
 
+const EMPTY_LIST = Object.freeze([]);
+
 function compareValues(a, b, direction = "asc") {
   const factor = direction === "asc" ? 1 : -1;
 
@@ -91,7 +93,7 @@ export function ProductionModule({
   const managerBags = useMemo(() => computeManagerAcceptedBags(data), [data]);
 
   const machinesList = useMemo(() => data?.machines || [], [data?.machines]);
-  const rollTypesList = useMemo(() => data?.rollTypes || [], [data?.rollTypes]);
+  const rollTypesList = useMemo(() => data?.rollTypes || EMPTY_LIST, [data?.rollTypes]);
 
   const [operatorName, setOperatorName] = useState("");
   const [machineUnit, setMachineUnit] = useState(machinesList[0] || "");
@@ -926,7 +928,7 @@ export function ManagerPortal({ data = {}, mutate, showToast, session = {} }) {
     direction: "desc",
   });
 
-  const rollTypes = data?.rollTypes || [];
+  const rollTypes = data?.rollTypes || EMPTY_LIST;
   const bagTypes = useMemo(() => getUserBagTypes(data), [data]);
   const managerRolls = useMemo(() => computeManagerAcceptedRolls(data), [data]);
   const managerBags = useMemo(() => computeManagerAcceptedBags(data), [data]);
@@ -941,7 +943,7 @@ export function ManagerPortal({ data = {}, mutate, showToast, session = {} }) {
   const [paymentStatus, setPaymentStatus] = useState("PAID_CASH");
   const [notes, setNotes] = useState("");
 
-  const dispositions = data?.materialDispositions || [];
+  const dispositions = data?.materialDispositions || EMPTY_LIST;
 
   const handleHandoffSort = (key) => {
     setHandoffSort((prev) => ({

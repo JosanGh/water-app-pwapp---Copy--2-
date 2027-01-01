@@ -1,5 +1,5 @@
 
-import React, { useEffect, useMemo, useState } from "react";
+import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { getSupabaseClient } from "../../../lib/supabaseClient";
 import {
   getChurchRoleBranches,
@@ -71,10 +71,11 @@ export default function ChurchInvitationsSettingsSection({
   const [invitations, setInvitations] = useState<Invitation[]>([]);
   const [loadingHistory, setLoadingHistory] = useState(false);
   const [revokingCode, setRevokingCode] = useState<string | null>(null);
+  const invitationLoadSequence = useRef(0);
 
-  const notify = (message: string, type = "success") => {
+  const notify = useCallback((message: string, type = "success") => {
     if (showToast) showToast(message, type);
-  };
+  }, [showToast]);
 
   const selectedRole = ROLE_OPTIONS.find((item) => item.value === role);
 
@@ -137,7 +138,7 @@ export default function ChurchInvitationsSettingsSection({
     return () => {
       active = false;
     };
-  }, [organizationId]);
+  }, [organizationId, notify]);
 
   useEffect(() => {
     const nextScope = availableScopes[0]?.value as ScopeType;
@@ -151,9 +152,30 @@ export default function ChurchInvitationsSettingsSection({
     setGeneratedCode("");
   }, [scopeType]);
 
+  const loadInvitationHistory = useCallback(async () => {
+    const requestSequence = ++invitationLoadSequence.current;
+    setLoadingHistory(true);
+    try {
+      const { data, error } = await getSupabaseClient().rpc(
+        "get_church_admin_invitation_history",
+        { p_organization_id: organizationId },
+      );
+      if (error) throw error;
+      if (requestSequence === invitationLoadSequence.current) {
+        setInvitations((data || []) as Invitation[]);
+      }
+    } catch (error) {
+      if (requestSequence === invitationLoadSequence.current) {
+        notify(error instanceof Error ? error.message : "Unable to load invitation history.", "error");
+      }
+    } finally {
+      if (requestSequence === invitationLoadSequence.current) setLoadingHistory(false);
+    }
+  }, [organizationId, notify]);
+
   useEffect(() => {
-    loadInvitationHistory();
-  }, [organizationId]);
+    void loadInvitationHistory();
+  }, [loadInvitationHistory]);
 
   async function handleCreateInvitation(
     event: React.FormEvent<HTMLFormElement>,
@@ -220,25 +242,6 @@ export default function ChurchInvitationsSettingsSection({
       notify("Unable to copy the invitation code.", "error");
     }
   }
-
-  async function loadInvitationHistory() {
-    setLoadingHistory(true);
-
-    try {
-        const { data, error } = await getSupabaseClient().rpc(
-            "get_church_admin_invitation_history",
-            { p_organization_id: organizationId },
-        );
-
-        if (error) throw error;
-
-        setInvitations((data || []) as Invitation[]);
-    } catch (error: any) {
-        notify(error?.message || "Unable to load invitation history.", "error");
-    } finally {
-        setLoadingHistory(false);
-    }
-    }
 
     async function revokeInvitation(code: string) {
     if (!window.confirm("Revoke this invitation? The recipient will no longer be able to accept it.")) {

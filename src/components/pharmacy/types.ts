@@ -3,11 +3,13 @@ export type PharmacyTabId =
   | "inventory"
   | "clinical"
   | "cashbook"
+  | "reports"
+  | "transfers"
   | "settings";
 
 export type DrugScheduleClass = "OTC" | "POM" | "Controlled";
 export type PharmacyUnitMode = "base" | "pack";
-export type PharmacyPaymentMethod = "Cash" | "MoMo" | "Card" | "Credit" | "Split";
+export type PharmacyPaymentMethod = "Cash" | "MoMo" | "Paystack MoMo" | "Card" | "Credit" | "Split";
 
 export interface PharmacyBatch {
   id: string;
@@ -99,6 +101,7 @@ export interface PharmacySaleRecord {
   method: PharmacyPaymentMethod;
   cashAmount: number;
   momoAmount: number;
+  momoReference?: string;
   creditAmount: number;
   balanceDue: number;
   customerName?: string;

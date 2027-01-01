@@ -1,6 +1,7 @@
 import { useMemo, useState } from "react";
 import {
   computeWeightedSubjectPercent,
+  getGradingSchemeForStage,
   resolveGradeBand,
 } from "../engine";
 import type {
@@ -20,6 +21,8 @@ export interface ScoreEntryViewProps {
   students: readonly StudentRecord[];
   scores: readonly StudentScoreRecord[];
   gradingScheme: GradingScheme;
+  gradingSchemes?: GradingScheme[];
+  activeGradingSchemeId?: string;
   userRole: SchoolRole;
   onSaveScore: (record: StudentScoreRecord) => void;
 }
@@ -39,6 +42,8 @@ export default function ScoreEntryView({
   students,
   scores,
   gradingScheme,
+  gradingSchemes = [gradingScheme],
+  activeGradingSchemeId = gradingScheme.id,
   userRole,
   onSaveScore,
 }: ScoreEntryViewProps) {
@@ -60,6 +65,10 @@ export default function ScoreEntryView({
     () => subjects.find((s) => s.id === selectedSubjectId),
     [subjects, selectedSubjectId],
   );
+  const selectedClass = classes.find((item) => item.id === selectedClassId);
+  const classScheme = selectedClass
+    ? getGradingSchemeForStage(gradingSchemes, activeGradingSchemeId, selectedClass.stage)
+    : gradingScheme;
 
   const classStudents = useMemo(
     () =>
@@ -97,10 +106,10 @@ export default function ScoreEntryView({
       };
     }
     return {
-      sbaScore: "0",
-      sbaMaxScore: "30",
+      sbaScore: classScheme.mode === "proficiency" ? "1" : "0",
+      sbaMaxScore: classScheme.mode === "proficiency" ? "3" : String(classScheme.sbaWeightPercent || 30),
       examScore: "0",
-      examMaxScore: "70",
+      examMaxScore: String(classScheme.examWeightPercent || 70),
       teacherRemark: "",
     };
   };
@@ -161,11 +170,10 @@ export default function ScoreEntryView({
         <div>
           <h2 className="text-lg font-semibold">SBA & Exam Score Entry</h2>
           <p className="text-xs opacity-75">
-            Scheme: {gradingScheme.name} (Default{" "}
-            {activeSubject?.sbaWeightPercent ?? gradingScheme.sbaWeightPercent}%
+            Scheme: {classScheme.name} {classScheme.mode === "proficiency" ? "· record 1 (Gold), 2 (Silver), or 3 (Bronze)" : `(Default ${
+            activeSubject?.sbaWeightPercent ?? classScheme.sbaWeightPercent}%
             SBA /{" "}
-            {activeSubject?.examWeightPercent ?? gradingScheme.examWeightPercent}%
-            Exam)
+            {activeSubject?.examWeightPercent ?? classScheme.examWeightPercent}% Exam)`}
           </p>
         </div>
         {canEnterScores && classStudents.length > 0 && (
@@ -238,9 +246,9 @@ export default function ScoreEntryView({
           <thead>
             <tr className="border-b dark:border-slate-800">
               <th className="p-2.5">Student</th>
-              <th className="p-2.5">SBA / Max</th>
-              <th className="p-2.5">Exam / Max</th>
-              <th className="p-2.5">Weighted %</th>
+              <th className="p-2.5">{classScheme.mode === "proficiency" ? "Observed level / 3" : "SBA / Max"}</th>
+              {classScheme.mode !== "proficiency" && <th className="p-2.5">Exam / Max</th>}
+              {classScheme.mode !== "proficiency" && <th className="p-2.5">Weighted %</th>}
               <th className="p-2.5">Grade</th>
               <th className="p-2.5">Remark</th>
               {canEnterScores && <th className="p-2.5 text-right">Save</th>}
@@ -256,10 +264,10 @@ export default function ScoreEntryView({
                   examScore: Number(row.examScore) || 0,
                   examMaxScore: Number(row.examMaxScore) || 70,
                 },
-                gradingScheme,
+                classScheme,
                 activeSubject,
               );
-              const band = resolveGradeBand(pct, gradingScheme);
+              const band = resolveGradeBand(pct, classScheme);
 
               return (
                 <tr
@@ -274,8 +282,9 @@ export default function ScoreEntryView({
                     <div className="flex items-center gap-1">
                       <input
                         type="number"
-                        min={0}
-                        step="0.5"
+                        min={classScheme.mode === "proficiency" ? 1 : 0}
+                        max={classScheme.mode === "proficiency" ? 3 : undefined}
+                        step={classScheme.mode === "proficiency" ? 1 : 0.5}
                         disabled={!canEnterScores}
                         value={row.sbaScore}
                         onChange={(e) =>
@@ -296,7 +305,7 @@ export default function ScoreEntryView({
                       />
                     </div>
                   </td>
-                  <td className="p-2.5">
+                  {classScheme.mode !== "proficiency" && <td className="p-2.5">
                     <div className="flex items-center gap-1">
                       <input
                         type="number"
@@ -321,8 +330,8 @@ export default function ScoreEntryView({
                         className="w-14 rounded border px-2 py-1 text-xs dark:border-slate-700 dark:bg-slate-900"
                       />
                     </div>
-                  </td>
-                  <td className="p-2.5 font-semibold">{pct}%</td>
+                  </td>}
+                  {classScheme.mode !== "proficiency" && <td className="p-2.5 font-semibold">{pct}%</td>}
                   <td className="p-2.5">{band?.code ?? "-"}</td>
                   <td className="p-2.5">
                     <input
@@ -353,7 +362,7 @@ export default function ScoreEntryView({
             {classStudents.length === 0 && (
               <tr>
                 <td
-                  colSpan={canEnterScores ? 7 : 6}
+                  colSpan={canEnterScores ? (classScheme.mode === "proficiency" ? 5 : 7) : (classScheme.mode === "proficiency" ? 4 : 6)}
                   className="p-6 text-center text-sm opacity-70"
                 >
                   No active students in the selected class.

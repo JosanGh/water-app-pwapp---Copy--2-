@@ -1,4 +1,4 @@
-import { memo, useMemo, useState, type FormEvent, type KeyboardEvent } from "react";
+import { memo, useEffect, useMemo, useRef, useState, type FormEvent, type KeyboardEvent } from "react";
 import {
   BadgeCheck,
   FileSignature,
@@ -27,6 +27,8 @@ import type {
   PharmacySaleRecord,
   PharmacyUnitMode,
 } from "../types";
+import PaystackMomoTender from "../../payout/PaystackMomoTender";
+import { useWorkspacePaymentsAccess } from "../../payout/useWorkspacePaymentsAccess";
 
 interface PharmacyPosViewProps {
   drugs: PharmacyDrug[];
@@ -36,6 +38,7 @@ interface PharmacyPosViewProps {
   isMigrationLocked: boolean;
   onCompleteSale: (sale: PharmacySaleRecord) => void;
   showToast: (msg: string, tone?: "ok" | "warn") => void;
+  organizationId?: string;
 }
 
 const SCHEDULE_BADGE: Record<DrugScheduleClass, string> = {
@@ -53,6 +56,7 @@ export const PharmacyPosView = memo(function PharmacyPosView({
   isMigrationLocked,
   onCompleteSale,
   showToast,
+  organizationId,
 }: PharmacyPosViewProps) {
   const [search, setSearch] = useState("");
   const [selectedCategory, setSelectedCategory] = useState("ALL");
@@ -65,6 +69,9 @@ export const PharmacyPosView = memo(function PharmacyPosView({
   const [momoAmount, setMomoAmount] = useState("");
   const [customerName, setCustomerName] = useState("");
   const [customerPhone, setCustomerPhone] = useState("");
+  const [paystackMomoReference, setPaystackMomoReference] = useState("");
+  const checkoutFormRef = useRef<HTMLFormElement>(null);
+  const { active: paymentsActive } = useWorkspacePaymentsAccess(organizationId, "pharmacy");
 
   // Prescription metadata (required automatically when POM or Controlled is in cart)
   const [patientName, setPatientName] = useState("");
@@ -111,6 +118,8 @@ export const PharmacyPosView = memo(function PharmacyPosView({
       }),
     [cart, discount, taxRatePercent],
   );
+  useEffect(() => { setPaystackMomoReference(""); }, [cart, totals.totalAmount]);
+  useEffect(() => { if (method !== "Paystack MoMo") setPaystackMomoReference(""); }, [method]);
 
   const addToCart = (
     drug: PharmacyDrug,
@@ -209,7 +218,11 @@ export const PharmacyPosView = memo(function PharmacyPosView({
 
     if (method === "Cash") {
       cashAmount = total;
-    } else if (method === "MoMo" || method === "Card") {
+    } else if (method === "MoMo" || method === "Paystack MoMo" || method === "Card") {
+      if (method === "Paystack MoMo" && !paystackMomoReference) {
+        showToast("Verify the Paystack MoMo payment before recording this sale.", "warn");
+        return;
+      }
       momoAmt = total;
     } else if (method === "Credit") {
       if (!customerName.trim() && !patientName.trim()) {
@@ -241,13 +254,14 @@ export const PharmacyPosView = memo(function PharmacyPosView({
       totalAmount: total,
       costOfGoods: totals.costOfGoods,
       grossProfit: totals.grossProfit,
-      method,
+      method: method === "Paystack MoMo" ? "MoMo" : method,
       cashAmount,
       momoAmount: momoAmt,
       creditAmount,
       balanceDue: creditAmount,
       customerName: customerName.trim() || patientName.trim() || undefined,
       customerPhone: customerPhone.trim() || patientPhone.trim() || undefined,
+      ...(method === "Paystack MoMo" ? { momoReference: paystackMomoReference } : {}),
       ...(requiresPrescription || hasRxDetails
         ? {
             prescription: {
@@ -268,6 +282,7 @@ export const PharmacyPosView = memo(function PharmacyPosView({
     setDiscount("");
     setCashTendered("");
     setMomoAmount("");
+    setPaystackMomoReference("");
     setPatientName("");
     setPatientPhone("");
     setPatientAge("");
@@ -425,6 +440,7 @@ export const PharmacyPosView = memo(function PharmacyPosView({
 
       {/* Right 5 Columns: Dispensing Basket, Dosage Instructions & Checkout */}
       <form
+        ref={checkoutFormRef}
         onSubmit={handleCheckout}
         className="lg:col-span-5 rounded-2xl bg-white dark:bg-[#11211B] border border-[#D4E4DC] dark:border-[#213B31] p-4 shadow-sm space-y-4"
       >
@@ -569,6 +585,7 @@ export const PharmacyPosView = memo(function PharmacyPosView({
             >
               <option value="Cash">Cash Payment</option>
               <option value="MoMo">Mobile Money (MoMo)</option>
+              {paymentsActive && <option value="Paystack MoMo">Paystack MoMo</option>}
               <option value="Card">POS Card</option>
               <option value="Credit">Patient / Corporate Credit</option>
               <option value="Split">Split Payment</option>
@@ -606,6 +623,7 @@ export const PharmacyPosView = memo(function PharmacyPosView({
               />
             </div>
           )}
+          {method === "Paystack MoMo" && <PaystackMomoTender key={`${totals.totalAmount}:${cart.length}`} active={paymentsActive} organizationId={organizationId || ""} productId="pharmacy" amountGhs={totals.totalAmount} description="Pharmacy POS sale" onVerified={(reference: string) => { setPaystackMomoReference(reference); window.setTimeout(() => checkoutFormRef.current?.requestSubmit(), 0); }} />}
 
           {!requiresPrescription && (
             <div className="grid grid-cols-2 gap-2">

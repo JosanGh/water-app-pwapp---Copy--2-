@@ -53,6 +53,16 @@ export interface ChurchActivity {
   updated_at: string;
 }
 
+export type UpcomingChurchActivity = Pick<
+  ChurchActivity,
+  "id" | "branch_id" | "title" | "activity_type" | "activity_date" | "end_date" | "location" | "status"
+>;
+
+export interface UpcomingChurchActivitiesResult {
+  activities: UpcomingChurchActivity[];
+  totalCount: number;
+}
+
 export interface ChurchActivityInput {
   branchId: string;
   ministryId?: string | null;
@@ -234,6 +244,30 @@ export async function getChurchActivities(
   if (error) throw error;
 
   return (data || []) as ChurchActivity[];
+}
+
+export async function getUpcomingChurchActivities(
+  organizationId: string,
+  limit = 5,
+): Promise<UpcomingChurchActivitiesResult> {
+  if (!organizationId) throw new Error("Organization ID is required.");
+  const client = getClient();
+  const startDate = new Date().toISOString().slice(0, 10);
+  const end = new Date();
+  end.setUTCDate(end.getUTCDate() + 30);
+  const endDate = end.toISOString().slice(0, 10);
+  const { data, count, error } = await client
+    .from("church_activities")
+    .select("id,branch_id,title,activity_type,activity_date,end_date,location,status", { count: "exact" })
+    .eq("organization_id", organizationId)
+    .eq("status", "planned")
+    .gte("activity_date", startDate)
+    .lte("activity_date", endDate)
+    .order("activity_date", { ascending: true })
+    .order("created_at", { ascending: false })
+    .limit(Math.max(1, Math.min(10, Math.trunc(limit) || 5)));
+  if (error) throw error;
+  return { activities: (data || []) as UpcomingChurchActivity[], totalCount: count ?? 0 };
 }
 
 /**

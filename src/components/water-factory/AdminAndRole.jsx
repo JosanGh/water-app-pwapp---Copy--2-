@@ -22,7 +22,7 @@ import {
 const MIGRATION_LOCKED_MSG =
   "Import verified legacy records before changing company data.";
 const OWNER_ONLY_MSG = "Only the organization owner can access or change these settings.";
-const INVITABLE_ROLES = ["manager", "cashier", "driver"];
+const INVITABLE_ROLES = ["manager", "cashier", "driver", "teacher"];
 
 function formatInviteTimestamp(value) {
   if (!value) return "—";

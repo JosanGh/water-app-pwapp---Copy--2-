@@ -1782,10 +1782,12 @@ const RECORD_COLLECTIONS = [
   "supermarketWarehouses",
   "supermarketWarehouseInventory",
   "supermarketWarehouseTransfers",
+  "branchStockTransfers",
   "issuance",
   "bagIntake",
   "bagIssuance",
   "bagUsage",
+  "waterDepotMovements",
   "auditLog",
   "notifications",
   "machines",
@@ -1806,6 +1808,10 @@ const RECORD_COLLECTIONS = [
   "schoolExpenses",
   "schoolStaff",
   "schoolPayrollEntries",
+  "schoolCampuses",
+  "schoolLogisticsCatalog",
+  "schoolLogisticsCharges",
+  "schoolTransfers",
   "schoolSettings",
 ];
 
@@ -1824,6 +1830,10 @@ const SCHOOL_COLLECTION_FIELDS = {
   schoolExpenses: "expenses",
   schoolStaff: "staff",
   schoolPayrollEntries: "payrollEntries",
+  schoolCampuses: "campuses",
+  schoolLogisticsCatalog: "logisticsCatalog",
+  schoolLogisticsCharges: "logisticsCharges",
+  schoolTransfers: "transfers",
 };
 
 const PRODUCT_INVENTORY_SETTINGS = {
@@ -2176,6 +2186,15 @@ export function buildOrganizationRecordChanges(
   const changes = [];
 
   for (const collection of RECORD_COLLECTIONS) {
+    // School records belong only to School tenants. The shell may retain a
+    // stale `school` object while a user is in another product workspace;
+    // syncing it there creates false schoolSettings conflicts and cross-product
+    // record writes.
+    if (collection.startsWith("school") && productId !== PRODUCTS.school?.id) continue;
+    // School settings are emitted below with their dedicated timestamp
+    // metadata. Including them here would put two writes for schoolSettings:main
+    // in the same RPC batch and make the second write conflict with the first.
+    if (collection === "schoolSettings") continue;
     const oldItems = recordCollectionItems(previous, collection, productId);
     const newItems = recordCollectionItems(nextData, collection, productId);
 
@@ -2269,6 +2288,8 @@ export function buildOrganizationRecordChanges(
   }
 
   if (
+    productId === PRODUCTS.school?.id &&
+    isOwner &&
     stableJson(normalizeComparableRecord(previous.school?.settings || {})) !==
     stableJson(normalizeComparableRecord(nextData?.school?.settings || {}))
   ) {
@@ -2569,6 +2590,12 @@ export async function fetchFromSupabase(organization) {
     }
 
     for (const row of rows || []) {
+      if (
+        row.collection?.startsWith("school") &&
+        organization.productId !== PRODUCTS.school?.id
+      ) {
+        continue;
+      }
       if (row.collection === "organizationSettings") {
         if (row.data && typeof row.data === "object" && !Array.isArray(row.data)) {
           Object.assign(tenantData, row.data);
@@ -2979,7 +3006,12 @@ export async function syncToSupabase(
   }
 
   if (syncError) {
-    console.error("Tenant data sync failed:", syncError.message);
+    const uniqueKeyCollision = syncError.code === "23505";
+    const conflict =
+      uniqueKeyCollision || syncError.message.includes("SYNC_CONFLICT");
+    if (!conflict) {
+      console.error("Tenant data sync failed:", syncError.message);
+    }
 
     if (syncStatus === 0) {
       return {
@@ -2991,13 +3023,11 @@ export async function syncToSupabase(
       };
     }
 
-    const uniqueKeyCollision = syncError.code === "23505";
     return {
       success: false,
       writeAccepted: false,
       outcomeUnknown: uniqueKeyCollision,
-      conflict:
-        uniqueKeyCollision || syncError.message.includes("SYNC_CONFLICT"),
+      conflict,
       reason: uniqueKeyCollision ? "write_unique_collision" : "write_failed",
       error: syncError,
     };

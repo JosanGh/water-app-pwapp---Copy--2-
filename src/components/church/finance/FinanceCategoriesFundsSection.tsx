@@ -60,9 +60,9 @@ export default function FinanceCategoriesFundsSection({
   );
   const [fundDefault, setFundDefault] = useState(false);
 
-  const notify = (message: string, type = "success") => {
+  const notify = useCallback((message: string, type = "success") => {
     showToast?.(message, type);
-  };
+  }, [showToast]);
 
   const loadData = useCallback(async () => {
     if (!organizationId) {
@@ -106,7 +106,7 @@ export default function FinanceCategoriesFundsSection({
     } finally {
       setLoading(false);
     }
-  }, [organizationId]);
+  }, [organizationId, notify]);
 
   useEffect(() => {
     void loadData();

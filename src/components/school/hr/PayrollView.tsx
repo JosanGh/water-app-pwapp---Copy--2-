@@ -9,6 +9,7 @@ import type {
   PayrollRunEntry,
   SchoolCurrencyRate,
   SchoolRole,
+  SchoolStaffCategory,
   StaffMember,
 } from "../types";
 
@@ -18,6 +19,7 @@ export interface PayrollViewProps {
   defaultCurrency?: CurrencyCode;
   currencies: readonly SchoolCurrencyRate[];
   userRole: SchoolRole;
+  showStaffForm?: boolean;
   onAddStaffMember: (member: StaffMember) => void;
   onGeneratePayrollRun: (
     periodLabel: string,
@@ -32,6 +34,7 @@ export default function PayrollView({
   defaultCurrency = "GHS",
   currencies,
   userRole,
+  showStaffForm = true,
   onAddStaffMember,
   onGeneratePayrollRun,
   onMarkPayrollPaid,
@@ -47,7 +50,7 @@ export default function PayrollView({
   // Add staff form
   const [fullName, setFullName] = useState("");
   const [staffCode, setStaffCode] = useState("");
-  const [role, setRole] = useState<StaffMember["role"]>("teacher");
+  const [staffCategory, setStaffCategory] = useState<SchoolStaffCategory>("teacher");
   const [jobTitle, setJobTitle] = useState("Class Teacher");
   const [phone, setPhone] = useState("");
   const [baseSalaryGhs, setBaseSalaryGhs] = useState("1500");
@@ -93,7 +96,7 @@ export default function PayrollView({
       staffCode:
         staffCode.trim() || `STF-${String(staff.length + 1).padStart(3, "0")}`,
       fullName: trimmedName,
-      role,
+      staffCategory,
       jobTitle: jobTitle.trim() || "Staff",
       phone: phone.trim(),
       baseSalaryGhs: roundMoney(base),
@@ -149,7 +152,7 @@ export default function PayrollView({
     <div className="space-y-6">
       <div className="flex flex-wrap items-center justify-between gap-3">
         <div>
-          <h2 className="text-lg font-semibold">Staff & Payroll (GHS)</h2>
+          <h2 className="text-lg font-semibold">Payroll runs (GHS)</h2>
           <p className="text-xs opacity-75">
             Period: {periodLabel} • Total Net Payroll:{" "}
             <span className="font-semibold">{formatMoney(totalPeriodNetGhs)}</span>
@@ -185,8 +188,21 @@ export default function PayrollView({
         </div>
       )}
 
+      {canManage && periodEntries.length === 0 && (
+        <section className="rounded-2xl border border-cyan-200 bg-cyan-50/60 p-4 dark:border-cyan-950 dark:bg-cyan-950/20">
+          <div className="flex flex-wrap items-start justify-between gap-3">
+            <div>
+              <h3 className="text-sm font-semibold">Active staff ready for this run</h3>
+              <p className="mt-1 text-xs opacity-75">{activeStaff.length ? `${activeStaff.length} active staff record(s) will be included when you generate ${periodLabel}.` : "No active staff records found. Add or reactivate staff in Staff Directory."}</p>
+            </div>
+            {activeStaff.length > 0 && <span className="rounded-full bg-white px-3 py-1 text-xs font-semibold dark:bg-slate-900">{activeStaff.length} ready</span>}
+          </div>
+          {activeStaff.length > 0 && <div className="mt-3 grid gap-2 sm:grid-cols-2 xl:grid-cols-3">{activeStaff.map((member) => { const gross = roundMoney(member.baseSalaryGhs + member.allowancesGhs); const deductions = roundMoney(member.deductionsGhs); return <article key={member.id} className="rounded-xl border border-cyan-100 bg-white p-3 text-sm dark:border-slate-800 dark:bg-slate-900"><div className="font-semibold">{member.fullName}</div><div className="mt-0.5 text-xs opacity-65">{member.staffCode} · {member.jobTitle || member.staffCategory || member.role}</div><div className="mt-2 flex justify-between gap-2 text-xs"><span>Gross {formatMoney(gross)}</span><span>Net <b>{formatMoney(Math.max(0, gross - deductions))}</b></span></div></article>; })}</div>}
+        </section>
+      )}
+
       {/* Add Staff Form */}
-      {canManage && (
+      {canManage && showStaffForm && (
         <form
           onSubmit={handleAddStaff}
           className="grid gap-3 rounded-lg border p-4 sm:grid-cols-2 lg:grid-cols-4 dark:border-slate-800"
@@ -206,10 +222,10 @@ export default function PayrollView({
           </div>
 
           <div>
-            <label className="block text-xs font-medium mb-1">Role</label>
+            <label className="block text-xs font-medium mb-1">Staff category</label>
             <select
-              value={role}
-              onChange={(e) => setRole(e.target.value as StaffMember["role"])}
+              value={staffCategory}
+              onChange={(e) => setStaffCategory(e.target.value as SchoolStaffCategory)}
               className="w-full rounded border px-3 py-1.5 text-sm dark:border-slate-700 dark:bg-slate-900"
             >
               <option value="teacher">Teacher</option>

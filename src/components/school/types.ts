@@ -13,6 +13,7 @@ export type SchoolCategoryId =
 export type SchoolStage = "creche_kg" | "primary" | "jhs" | "shs";
 
 export type SchoolRole = "owner" | "manager" | "teacher" | "cashier" | "student";
+export type SchoolStaffCategory = "teacher" | "manager" | "cashier" | "support_staff";
 
 export type CurrencyCode = "GHS" | "USD" | "EUR" | "GBP" | string;
 
@@ -24,6 +25,9 @@ export interface SchoolCurrencyRate {
   rateToGhs: number;
   enabled: boolean;
 }
+
+/** Compatibility alias used by the campus and logistics views. */
+export type CurrencyConfig = SchoolCurrencyRate;
 
 export interface GradeBand {
   id: string;
@@ -38,6 +42,9 @@ export interface GradeBand {
 export interface GradingScheme {
   id: string;
   name: string;
+  /** Curriculum stage this scheme applies to; unset keeps legacy workspace-wide behavior. */
+  stage?: SchoolStage;
+  mode?: "numeric" | "proficiency";
   sbaWeightPercent: number; // e.g., 30 or 50
   examWeightPercent: number; // e.g., 70 or 50
   bands: GradeBand[];
@@ -62,6 +69,8 @@ export interface SchoolClass {
   classTeacherId?: string;
   capacity?: number;
   active: boolean;
+  campusId?: string;
+  branchId?: string;
 }
 
 export interface SchoolSubject {
@@ -112,8 +121,12 @@ export interface StudentRecord {
   portalUsername?: string;
   portalPinOrCode?: string;
   portalEnabled: boolean;
+  /** Compressed image data URL, kept in the offline-first school record. */
+  photoDataUrl?: string;
   scholarshipPercent?: number; // 0 - 100
   notes?: string;
+  campusId?: string;
+  branchId?: string;
 }
 
 export type AttendanceStatus = "present" | "absent" | "late" | "excused";
@@ -166,6 +179,10 @@ export interface FeeStructureItem {
   name: string; // e.g., "Tuition", "PTA Levy", "Feeding", "ICT", "Uniform"
   amountGhs: number;
   stages: SchoolStage[];
+  /** Explicit terms for this fee. Missing/empty keeps legacy all-term behavior. */
+  termIds?: string[];
+  /** Optional per-class amounts. When present, only listed classes are billed. */
+  classAmountsGhs?: Record<string, number>;
   boardingStatus?: BoardingStatus | "all";
   mandatory: boolean;
 }
@@ -212,20 +229,29 @@ export interface SchoolExpenseRecord {
   amountGhs: number;
   paymentMethod: PaymentMethod;
   recordedBy: string;
+  branchId?: string;
 }
 
 export interface StaffMember {
   id: string;
   staffCode: string;
   fullName: string;
-  role: Extract<SchoolRole, "manager" | "teacher" | "cashier"> | "support_staff";
+  /** Staff responsibility category used by school workflows, not login permissions. */
+  staffCategory: SchoolStaffCategory;
+  /** @deprecated Read only for old saved records; normalize into staffCategory. */
+  role?: SchoolStaffCategory;
   jobTitle: string;
+  stage?: SchoolStage;
+  department?: string;
   phone: string;
   email?: string;
   baseSalaryGhs: number;
   allowancesGhs: number;
   deductionsGhs: number;
   active: boolean;
+  accessCode?: string;
+  campusId?: string;
+  branchId?: string;
 }
 
 export interface PayrollRunEntry {
@@ -241,6 +267,8 @@ export interface PayrollRunEntry {
 
 export interface SchoolSettings {
   schoolName: string;
+  logoDataUrl?: string;
+  idCardAccentColor?: string;
   motto?: string;
   category: SchoolCategoryId;
   allowedCategoriesByPlan?: SchoolCategoryId[];
@@ -269,6 +297,27 @@ export interface SchoolState {
   expenses: SchoolExpenseRecord[];
   staff: StaffMember[];
   payrollEntries: PayrollRunEntry[];
+  campuses?: SchoolCampus[];
+  activeCampusId?: string | "all";
+  logisticsCatalog?: LogisticsCatalogItem[];
+  logisticsCharges?: StudentLogisticsCharge[];
+  transfers?: SchoolTransferRecord[];
+}
+
+export interface SchoolTransferRecord {
+  id: string;
+  personType: "student" | "staff";
+  personId: string;
+  personName: string;
+  reason: string;
+  transferredAt: string;
+  transferredBy: string;
+  fromClassId?: string;
+  toClassId?: string;
+  fromCampusId?: string;
+  toCampusId?: string;
+  fromBranchId?: string;
+  toBranchId?: string;
 }
 
 export interface StudentPortalPayload {
@@ -298,4 +347,67 @@ export interface StudentPortalPayload {
     balanceGhs: number;
     payments: FeePaymentRecord[];
   };
+}
+
+export type LogisticsCategory =
+  | "uniform"
+  | "books"
+  | "stationery"
+  | "transport"
+  | "boarding"
+  | "lab_kit"
+  | "id_card"
+  | "other";
+
+export interface LogisticsCatalogItem {
+  id: string;
+  name: string;               // e.g., "PE Uniform (Size M)", "Core Maths Textbook"
+  category: LogisticsCategory;
+  unitPriceGhs: number;
+  stockQuantity: number;      // Optional inventory tracking
+  reorderLevel?: number;
+  applicableClassIds?: string[]; // Leave empty for school-wide
+  active: boolean;
+}
+
+export type LogisticsFulfillmentStatus =
+  | "pending_payment"
+  | "billed"
+  | "issued"
+  | "returned";
+
+export interface StudentLogisticsCharge {
+  id: string;
+  termId: string;
+  studentId: string;
+  classId: string;
+  itemId: string;
+  itemNameSnapshot: string;
+  quantity: number;
+  unitPriceGhs: number;
+  totalGhs: number;           // quantity * unitPriceGhs
+  amountPaidGhs: number;
+  status: LogisticsFulfillmentStatus;
+  issuedAt?: string;          // ISO date when handed to student
+  issuedBy?: string;
+  createdAt: string;
+  note?: string;
+}
+
+export type CampusStatus = "active" | "inactive" | "planned";
+
+export interface SchoolCampus {
+  id: string;
+  name: string;               // e.g., "East Legon Main Campus"
+  code: string;               // e.g., "EL-MAIN"
+  isMainCampus: boolean;
+  status: CampusStatus;
+  location: string;           // City / neighborhood / street address
+  region?: string;            // e.g., "Greater Accra"
+  phone?: string;
+  email?: string;
+  principalName?: string;     // Head of campus
+  studentCapacity?: number;
+  notes?: string;
+  createdAt: string;
 }

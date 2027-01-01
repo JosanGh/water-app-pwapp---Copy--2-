@@ -145,9 +145,9 @@ export default function FinanceTransactionsSection({
   const [historyTarget, setHistoryTarget] = useState<string | null>(null);
   const [historyLoading, setHistoryLoading] = useState(false);
 
-  const notify = (message: string, type = "success") => {
+  const notify = useCallback((message: string, type = "success") => {
     showToast?.(message, type);
-  };
+  }, [showToast]);
 
   const loadData = useCallback(async () => {
     if (!organizationId) {
@@ -221,7 +221,7 @@ export default function FinanceTransactionsSection({
     } finally {
       setLoading(false);
     }
-  }, [organizationId, transactionType]);
+  }, [organizationId, notify, transactionType]);
 
   useEffect(() => {
     void loadData();

@@ -1,10 +1,10 @@
-import React, { useMemo, useState } from "react";
+import React, { useEffect, useMemo, useState } from "react";
 import {
   canSelectSchoolCategory,
   DEFAULT_CURRENCIES,
   getAllowedStagesForCategory,
-  roundMoney,
   SCHOOL_CATEGORY_LABELS,
+  getGradingSchemeForStage,
 } from "../engine";
 import type {
   CurrencyCode,
@@ -12,7 +12,9 @@ import type {
   SchoolCurrencyRate,
   SchoolRole,
   SchoolSettings,
+  SchoolStage,
 } from "../types";
+import { readSchoolImage } from "../imageTools";
 
 export interface SchoolSettingsViewProps {
   settings: SchoolSettings;
@@ -31,6 +33,8 @@ export default function SchoolSettingsView({
   const canEdit = userRole === "owner";
 
   const [schoolName, setSchoolName] = useState(settings.schoolName || "");
+  const [logoDataUrl, setLogoDataUrl] = useState(settings.logoDataUrl || "");
+  const [idCardAccentColor, setIdCardAccentColor] = useState(settings.idCardAccentColor || "#0e7490");
   const [motto, setMotto] = useState(settings.motto || "");
   const [headteacherName, setHeadteacherName] = useState(
     settings.headteacherName || "",
@@ -54,13 +58,19 @@ export default function SchoolSettingsView({
   const [newCurrencyRate, setNewCurrencyRate] = useState("1");
   const [statusMessage, setStatusMessage] = useState<string | null>(null);
 
-  const activeScheme: GradingScheme = useMemo(() => {
-    return (
-      settings.gradingSchemes.find(
-        (g) => g.id === settings.activeGradingSchemeId,
-      ) ?? settings.gradingSchemes[0]
-    );
-  }, [settings]);
+  const [selectedGradingStage, setSelectedGradingStage] = useState<SchoolStage>(
+    settings.gradingSchemes.find((scheme) => scheme.id === settings.activeGradingSchemeId)?.stage || "primary",
+  );
+  const activeScheme: GradingScheme = useMemo(
+    () => getGradingSchemeForStage(settings.gradingSchemes, settings.activeGradingSchemeId, selectedGradingStage),
+    [settings.gradingSchemes, settings.activeGradingSchemeId, selectedGradingStage],
+  );
+  const [gradeBands, setGradeBands] = useState(activeScheme.bands);
+  useEffect(() => {
+    setGradeBands(activeScheme.bands.map((band) => ({ ...band })));
+    setSbaWeight(activeScheme.sbaWeightPercent);
+    setExamWeight(activeScheme.examWeightPercent);
+  }, [activeScheme.id, activeScheme.bands, activeScheme.sbaWeightPercent, activeScheme.examWeightPercent]);
 
   const [sbaWeight, setSbaWeight] = useState<number>(
     activeScheme?.sbaWeightPercent ?? 30,
@@ -91,7 +101,7 @@ export default function SchoolSettingsView({
         c.code === code
           ? {
               ...c,
-              rateToGhs: code.toUpperCase() === "GHS" ? 1 : roundMoney(parsed),
+              rateToGhs: code.toUpperCase() === "GHS" ? 1 : Number(parsed.toFixed(4)),
             }
           : c,
       ),
@@ -116,7 +126,7 @@ export default function SchoolSettingsView({
       code,
       label: newCurrencyLabel.trim() || code,
       symbol: newCurrencySymbol.trim() || `${code} `,
-      rateToGhs: code === "GHS" ? 1 : roundMoney(rate),
+      rateToGhs: code === "GHS" ? 1 : Number(rate.toFixed(4)),
       enabled: true,
     };
 
@@ -149,17 +159,30 @@ export default function SchoolSettingsView({
       return;
     }
 
-    const totalWeight = sbaWeight + examWeight;
+    const effectiveSbaWeight = activeScheme.mode === "proficiency" ? 100 : sbaWeight;
+    const effectiveExamWeight = activeScheme.mode === "proficiency" ? 0 : examWeight;
+    const orderedBands = [...gradeBands].sort((left, right) => left.minPercent - right.minPercent);
+    const rangesValid = orderedBands.length > 0
+      && orderedBands[0].minPercent === 0
+      && orderedBands[orderedBands.length - 1].maxPercent === 100
+      && orderedBands.every((band, index) => band.code.trim() && band.label.trim() && Number.isFinite(band.minPercent) && Number.isFinite(band.maxPercent) && band.minPercent <= band.maxPercent && (index === 0 || Math.abs(band.minPercent - (orderedBands[index - 1].maxPercent + 0.01)) < 0.011));
+    if (!rangesValid) {
+      setStatusMessage("Grade bands must have a label and code and cover 0–100 without gaps or overlaps.");
+      return;
+    }
+    const totalWeight = effectiveSbaWeight + effectiveExamWeight;
     const normalizedSba =
-      totalWeight > 0 ? Math.round((sbaWeight / totalWeight) * 100) : 30;
+      totalWeight > 0 ? Math.round((effectiveSbaWeight / totalWeight) * 100) : 30;
     const normalizedExam = 100 - normalizedSba;
 
     onSaveSettings(
       (prev) => {
         const updatedSchemes = prev.gradingSchemes.map((scheme) =>
-          scheme.id === activeScheme?.id
+          scheme.id === activeScheme.id
             ? {
                 ...scheme,
+                stage: selectedGradingStage,
+                bands: gradeBands.map((band) => ({ ...band })),
                 sbaWeightPercent: normalizedSba,
                 examWeightPercent: normalizedExam,
               }
@@ -169,6 +192,8 @@ export default function SchoolSettingsView({
         return {
           ...prev,
           schoolName: schoolName.trim() || prev.schoolName,
+          logoDataUrl: logoDataUrl || undefined,
+          idCardAccentColor,
           motto: motto.trim(),
           headteacherName: headteacherName.trim(),
           contactPhone: contactPhone.trim(),
@@ -176,6 +201,7 @@ export default function SchoolSettingsView({
           category: selectedCategory,
           defaultCurrency,
           currencies,
+          activeGradingSchemeId: activeScheme.id,
           gradingSchemes: updatedSchemes,
         };
       },
@@ -210,6 +236,13 @@ export default function SchoolSettingsView({
       )}
 
       <div className="grid gap-4 rounded-lg border p-4 md:grid-cols-2 dark:border-slate-800">
+        <div className="md:col-span-2">
+          <label className="block text-xs font-medium mb-2">School crest or logo <span className="opacity-60">(max 500 KB after compression)</span></label>
+          <div className="flex flex-wrap items-center gap-4">
+            {logoDataUrl ? <img src={logoDataUrl} alt="School logo preview" className="h-20 w-20 rounded-xl border bg-white object-contain p-1" /> : <div className="flex h-20 w-20 items-center justify-center rounded-xl border bg-slate-50 text-xs opacity-60 dark:bg-slate-900">No logo</div>}
+            <div><input type="file" accept="image/*" disabled={!canEdit} onChange={async (event) => { const file = event.target.files?.[0]; if (!file) return; try { setLogoDataUrl(await readSchoolImage(file)); setStatusMessage("School logo is ready. Save settings to apply it across the workspace."); } catch (error) { setStatusMessage(error instanceof Error ? error.message : "Could not load school logo."); } }} className="max-w-full text-xs" />{logoDataUrl && <button type="button" disabled={!canEdit} onClick={() => setLogoDataUrl("")} className="ml-3 text-xs underline">Remove logo</button>}<p className="mt-1 text-xs opacity-65">The logo appears in the School workspace header and student ID cards.</p></div>
+          </div>
+        </div>
         <div>
           <label className="block text-xs font-medium mb-1">School Name</label>
           <input
@@ -262,6 +295,7 @@ export default function SchoolSettingsView({
             className="w-full rounded border px-3 py-2 text-sm dark:border-slate-700 dark:bg-slate-900"
           />
         </div>
+        <label className="text-xs font-medium">ID card accent color<input type="color" disabled={!canEdit} value={idCardAccentColor} onChange={(event) => setIdCardAccentColor(event.target.value)} className="mt-1 block h-10 w-20 cursor-pointer rounded border p-1 dark:border-slate-700" /><span className="mt-1 block font-normal opacity-65">Used on each student ID card.</span></label>
       </div>
 
       <div className="space-y-3 rounded-lg border p-4 dark:border-slate-800">
@@ -294,8 +328,10 @@ export default function SchoolSettingsView({
       <div className="grid gap-4 rounded-lg border p-4 md:grid-cols-2 dark:border-slate-800">
         <div>
           <h3 className="text-sm font-semibold mb-2">
-            Assessment Weighting ({activeScheme?.name || "SBA & Exam"})
+            Grading for each level
           </h3>
+          <label className="mb-3 block text-xs font-medium">School level<select disabled={!canEdit} value={selectedGradingStage} onChange={(event) => setSelectedGradingStage(event.target.value as SchoolStage)} className="mt-1 w-full rounded border px-3 py-2 text-sm dark:border-slate-700 dark:bg-slate-900"><option value="creche_kg">Creche / KG</option><option value="primary">Primary</option><option value="jhs">JHS</option><option value="shs">SHS</option></select></label>
+          <p className="mb-2 text-xs opacity-65">Current scheme: {activeScheme.name}. Owners can change the grade labels and score ranges below.</p>
           <div className="grid grid-cols-2 gap-3">
             <div>
               <label className="block text-xs mb-1">SBA / Class %</label>
@@ -303,7 +339,7 @@ export default function SchoolSettingsView({
                 type="number"
                 min={0}
                 max={100}
-                disabled={!canEdit}
+                disabled={!canEdit || activeScheme.mode === "proficiency"}
                 value={sbaWeight}
                 onChange={(e) => {
                   const val = Math.max(0, Math.min(100, Number(e.target.value) || 0));
@@ -319,7 +355,7 @@ export default function SchoolSettingsView({
                 type="number"
                 min={0}
                 max={100}
-                disabled={!canEdit}
+                disabled={!canEdit || activeScheme.mode === "proficiency"}
                 value={examWeight}
                 onChange={(e) => {
                   const val = Math.max(0, Math.min(100, Number(e.target.value) || 0));
@@ -355,6 +391,11 @@ export default function SchoolSettingsView({
       </div>
 
       <div className="space-y-3 rounded-lg border p-4 dark:border-slate-800">
+        <div><h3 className="text-sm font-semibold">Editable grade bands · {activeScheme.name}</h3><p className="mt-1 text-xs opacity-65">Change the code, label, score range, report remark, and pass status. Each band uses a 0–100 weighted score internally; KG reports show proficiency labels without percentages.</p></div>
+        <div className="overflow-x-auto"><table className="w-full min-w-[760px] text-left text-xs"><thead><tr className="border-b dark:border-slate-800"><th className="p-2">Code</th><th className="p-2">Grade label</th><th className="p-2">Minimum</th><th className="p-2">Maximum</th><th className="p-2">Report remark</th><th className="p-2">Pass</th></tr></thead><tbody>{gradeBands.map((band, index) => <tr key={band.id} className="border-b last:border-0 dark:border-slate-800"><td className="p-2"><input disabled={!canEdit} value={band.code} onChange={(event) => setGradeBands((current) => current.map((item, row) => row === index ? { ...item, code: event.target.value } : item))} className="w-16 rounded border px-2 py-1 dark:border-slate-700 dark:bg-slate-900" /></td><td className="p-2"><input disabled={!canEdit} value={band.label} onChange={(event) => setGradeBands((current) => current.map((item, row) => row === index ? { ...item, label: event.target.value } : item))} className="w-44 rounded border px-2 py-1 dark:border-slate-700 dark:bg-slate-900" /></td><td className="p-2"><input type="number" min="0" max="100" step="0.01" disabled={!canEdit} value={band.minPercent} onChange={(event) => setGradeBands((current) => current.map((item, row) => row === index ? { ...item, minPercent: Number(event.target.value) } : item))} className="w-20 rounded border px-2 py-1 dark:border-slate-700 dark:bg-slate-900" /></td><td className="p-2"><input type="number" min="0" max="100" step="0.01" disabled={!canEdit} value={band.maxPercent} onChange={(event) => setGradeBands((current) => current.map((item, row) => row === index ? { ...item, maxPercent: Number(event.target.value) } : item))} className="w-20 rounded border px-2 py-1 dark:border-slate-700 dark:bg-slate-900" /></td><td className="p-2"><input disabled={!canEdit} value={band.remark} onChange={(event) => setGradeBands((current) => current.map((item, row) => row === index ? { ...item, remark: event.target.value } : item))} className="w-56 rounded border px-2 py-1 dark:border-slate-700 dark:bg-slate-900" /></td><td className="p-2"><input type="checkbox" disabled={!canEdit} checked={band.isPass} onChange={(event) => setGradeBands((current) => current.map((item, row) => row === index ? { ...item, isPass: event.target.checked } : item))} /></td></tr>)}</tbody></table></div>
+      </div>
+
+      <div className="space-y-3 rounded-lg border p-4 dark:border-slate-800">
         <h3 className="text-sm font-semibold">
           Multi-Currency Exchange Rates (Rate to GHS)
         </h3>
@@ -383,7 +424,7 @@ export default function SchoolSettingsView({
                     <td className="py-2 pr-3">
                       <input
                         type="number"
-                        step="0.01"
+                        step="0.0001"
                         min="0.0001"
                         disabled={!canEdit || isGhs}
                         value={isGhs ? 1 : curr.rateToGhs}

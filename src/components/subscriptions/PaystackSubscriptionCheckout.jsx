@@ -46,6 +46,8 @@ export function PaystackSubscriptionCheckout({
   showToast,
 }) {
   const [pricing, setPricing] = useState(null);
+  const [schoolCategoryChoice, setSchoolCategoryChoice] = useState("");
+  const [registeredSchoolCategory, setRegisteredSchoolCategory] = useState("");
   const [selectedPlan, setSelectedPlan] = useState("monthly");
   const [loadingPrice, setLoadingPrice] = useState(true);
   const [busy, setBusy] = useState(false);
@@ -97,6 +99,9 @@ export function PaystackSubscriptionCheckout({
   const branchDiscountAmount = branchRegularTotal * branchDiscountPercent / 100;
   const branchDiscountedTotal = branchRegularTotal - branchDiscountAmount;
   const workspaceName = getProduct(productId)?.name || "workspace";
+  const schoolCategoryLabel = productId === "school"
+    ? getProduct("school")?.categories?.find((category) => category.id === pricing?.school_level_category)?.label
+    : null;
 
   useEffect(() => {
     let active = true;
@@ -110,15 +115,21 @@ export function PaystackSubscriptionCheckout({
       return undefined;
     }
 
-    supabase
-      .rpc("get_workspace_subscription_pricing", {
-        p_product_id: productId,
-      })
+    const pricingRequest = productId === "school" && schoolCategoryChoice
+      ? supabase.rpc("get_school_subscription_category_pricing_for_category", { p_organization_id: organizationId, p_school_level_category: schoolCategoryChoice })
+      : productId === "school"
+        ? supabase.rpc("get_school_subscription_category_pricing", { p_organization_id: organizationId })
+      : supabase.rpc("get_workspace_subscription_pricing", { p_product_id: productId });
+    pricingRequest
       .then(({ data, error: pricingError }) => {
         if (pricingError) throw pricingError;
         const row = Array.isArray(data) ? data[0] || null : data;
         if (!active) return;
         setPricing(row);
+        if (productId === "school" && !schoolCategoryChoice && row?.school_level_category) {
+          setRegisteredSchoolCategory(row.school_level_category);
+          setSchoolCategoryChoice(row.school_level_category);
+        }
         const nextAvailable = PLAN_OPTIONS.filter(
           (option) => Number(row?.[option.priceKey]) > 0,
         );
@@ -154,7 +165,7 @@ export function PaystackSubscriptionCheckout({
     return () => {
       active = false;
     };
-  }, [currentPlan, productId]);
+  }, [currentPlan, organizationId, productId, schoolCategoryChoice]);
 
   useEffect(() => {
     let active = true;
@@ -215,8 +226,13 @@ export function PaystackSubscriptionCheckout({
         }
 
         const isBranchAddon = params.get("payment_kind") === "branch_addon";
+        const isWorkspacePayments = params.get("payment_kind") === "workspace_payments";
         const result = await postPaymentAction(
-          isBranchAddon ? "verify-branch-addon" : "verify",
+          isBranchAddon
+            ? "verify-branch-addon"
+            : isWorkspacePayments
+              ? "verify-workspace-payments"
+              : "verify",
           { reference },
           session.access_token,
         );
@@ -224,8 +240,9 @@ export function PaystackSubscriptionCheckout({
           throw new Error("The payment has not been confirmed.");
         }
 
-        if (isBranchAddon) {
-          showToast?.(`${result.additionalBranchCount} paid branch slot${result.additionalBranchCount === 1 ? "" : "s"} added.`);
+        if (isBranchAddon || isWorkspacePayments) {
+          if (isWorkspacePayments) showToast?.("Payments access is active for this workspace.");
+          else showToast?.(`${result.additionalBranchCount} paid branch slot${result.additionalBranchCount === 1 ? "" : "s"} added.`);
           const cleanUrl = new URL(window.location.href);
           cleanUrl.searchParams.delete("subscription_payment");
           cleanUrl.searchParams.delete("payment_kind");
@@ -290,7 +307,7 @@ export function PaystackSubscriptionCheckout({
 
       const result = await postPaymentAction(
         "initialize",
-        { organizationId, productId, planType: selectedOption.id },
+        { organizationId, productId, planType: selectedOption.id, ...(productId === "school" ? { schoolLevelCategory: schoolCategoryChoice } : {}) },
         session.access_token,
       );
       if (typeof result?.authorizationUrl !== "string") {
@@ -376,6 +393,9 @@ export function PaystackSubscriptionCheckout({
           <h3 className="text-sm font-bold text-[#0B3B45] dark:text-cyan-200">
           {`Plans and branch add-ons for ${workspaceName}`}
         </h3>
+        {schoolCategoryLabel && <p className="mt-1 text-[11px] font-semibold text-cyan-800 dark:text-cyan-200">Category price: {schoolCategoryLabel}</p>}
+        {productId === "school" && <label className="mt-2 block max-w-md text-[11px] font-semibold text-[#5B6B68] dark:text-gray-300">School category for this subscription<select value={schoolCategoryChoice || pricing?.school_level_category || ""} onChange={(event) => setSchoolCategoryChoice(event.target.value)} className="inp mt-1 w-full" disabled={loadingPrice || busy}>{(getProduct("school")?.categories || []).map((category) => <option key={category.id} value={category.id}>{category.label}</option>)}</select></label>}
+        {productId === "school" && schoolCategoryChoice && registeredSchoolCategory && schoolCategoryChoice !== registeredSchoolCategory && <p className="text-[11px] text-amber-700 dark:text-amber-300">After Paystack confirms payment, this organization will switch to the selected category. Existing school records and history stay with this organization.</p>}
         <p className="mt-1 text-[11px] leading-relaxed text-[#5B6B68] dark:text-[#9BB0AE]">
           Choose a priced plan and pay securely with MoMo / BANK. Monthly and
           yearly plans are one-time charges for their stated term.

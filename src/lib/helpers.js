@@ -140,6 +140,12 @@ export function computeFinishedGoods(data = {}) {
     if (r?.distributionType === "free") return sum; // already counted in sales.freeBags
     return sum + (Number(r?.bagsIssued ?? r?.qty) || 0);
   }, 0);
+  const depotFinishedGoodsAdjustment = (data.waterDepotMovements || data.waterWarehouseMovements || [])
+    .filter((movement) => movement.itemCategory === "finished_goods")
+    .reduce((sum, movement) => {
+      const qty = Number(movement.quantity) || 0;
+      return sum + (movement.direction === "out" ? -qty : qty);
+    }, 0);
 
   return {
     totalProduced: produced,
@@ -152,7 +158,8 @@ export function computeFinishedGoods(data = {}) {
     issuedHandoverBags,
     availableForSale: Math.max(
       0,
-      produced -
+      produced +
+        depotFinishedGoodsAdjustment -
         sold -
         creditBags -
         freeDistributedSales -
@@ -167,11 +174,7 @@ export function computeFinishedGoodsWithIssuance(data = {}) {
 }
 
 export function computeCashBreakdown(data = {}) {
-  const isVerified = (entry) => {
-    const status = String(entry?.verificationStatus || "").toLowerCase();
-    // Legacy/owner/manager entries without a pending flag stay backward-compatible
-    return status !== "pending" && status !== "disputed";
-  };
+  const isVerified = isVerifiedFinancialEntry;
 
   const sumCashSales = (filterFn) =>
     (data.sales || [])
@@ -247,6 +250,26 @@ export function computeCashBreakdown(data = {}) {
     verifiedCashOnHand,
     pendingCash: Math.round(pendingCash * 100) / 100,
   };
+}
+
+function isVerifiedFinancialEntry(entry) {
+  const status = String(entry?.verificationStatus || "").trim().toLowerCase();
+  // Legacy records without a status remain treated as verified.
+  return status !== "pending" && status !== "disputed";
+}
+
+function salePaidAmount(sale) {
+  if (sale?.amountPaid !== undefined && sale?.amountPaid !== null) {
+    return Number(sale.amountPaid) || 0;
+  }
+  const total = Number(sale?.totalAmount ?? sale?.amount ?? 0) || 0;
+  if (sale?.amountDue !== undefined && sale?.amountDue !== null) {
+    return Math.max(0, total - (Number(sale.amountDue) || 0));
+  }
+  if (sale?.creditBags !== undefined && sale?.creditBags !== null) {
+    return Math.max(0, total - (Number(sale.creditBags) || 0) * (Number(sale.pricePerBag) || 0));
+  }
+  return total;
 }
 
 export function computeManagerAcceptedRolls(data = {}) {
@@ -499,7 +522,14 @@ export function computeDailyMetrics(data = {}, targetDate) {
     0,
   );
   const bagsProduced = runs.reduce(
-    (sum, r) => sum + (Number(r.bagsProduced ?? r.netAvailableBags) || 0),
+    (sum, r) => {
+      const netAvailable = r.netAvailableBags ?? (
+        r.actualBags !== undefined && r.actualBags !== null
+          ? Number(r.actualBags) - Number(r.leakageBags || 0) - Number(r.freeBags || 0)
+          : r.bagsProduced
+      );
+      return sum + Math.max(0, Number(netAvailable) || 0);
+    },
     0,
   );
   const prodLeakages = runs.reduce(
@@ -522,23 +552,25 @@ export function computeDailyMetrics(data = {}, targetDate) {
     0,
   );
 
-  const cashSales = sales.reduce((sum, s) => {
+  const verifiedSales = sales.filter(isVerifiedFinancialEntry);
+
+  const cashSales = verifiedSales.reduce((sum, s) => {
     if (s.cashAmount !== undefined && s.cashAmount !== null) {
       return sum + Number(s.cashAmount);
     }
     const method = (s.method || s.paymentMethod)?.toLowerCase();
     return method === "cash"
-      ? sum + Number(s.totalAmount ?? s.amount ?? 0)
+      ? sum + salePaidAmount(s)
       : sum;
   }, 0);
 
-  const momoPayments = sales.reduce((sum, s) => {
+  const momoPayments = verifiedSales.reduce((sum, s) => {
     if (s.momoAmount !== undefined && s.momoAmount !== null) {
       return sum + Number(s.momoAmount);
     }
     const method = (s.method || s.paymentMethod)?.toLowerCase();
     return method === "mobile money" || method === "momo"
-      ? sum + Number(s.totalAmount ?? s.amount ?? 0)
+      ? sum + salePaidAmount(s)
       : sum;
   }, 0);
 

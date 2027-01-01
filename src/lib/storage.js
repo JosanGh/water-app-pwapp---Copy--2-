@@ -3,7 +3,7 @@ import {
   fetchFromSupabase,
   verifyOrganizationRecordChanges,
 } from "./supabaseClient.js";
-import { getProduct } from "../config/products";
+import { getProduct, PRODUCTS } from "../config/products";
 import {
   idbGet,
   idbSet,
@@ -11,7 +11,7 @@ import {
   idbQueueDelete,
   idbQueueSet,
 } from "./indexedDb.js";
-import { createDefaultSchoolState } from "../components/school/engine.ts";
+import { createDefaultSchoolState, DEFAULT_GRADING_SCHEME, GHANA_STAGE_GRADING_SCHEMES } from "../components/school/engine.ts";
 import { createDefaultChurchState } from "../components/church/engine.ts";
 
 export const DEFAULT_EXPENSE_CATEGORIES = [
@@ -469,6 +469,7 @@ export const emptyData = {
   bagIntake: [],
   bagIssuance: [],
   bagUsage: [],
+  waterDepotMovements: [],
   productionRuns: [],
   sales: [],
   creditPaybacks: [],
@@ -484,6 +485,7 @@ export const emptyData = {
     lowStockRollKg: 50,
     lowStockBagQty: 200,
     lowStockFinishedBags: 500,
+    waterDepots: [],
   },
   school: createDefaultSchoolState(),
   auditLog: [],
@@ -538,13 +540,52 @@ function normalizeChurchState(church) {
 function normalizeSchoolState(school) {
   const defaults = createDefaultSchoolState();
   const source = school && typeof school === "object" ? school : {};
+  const sourceSettings = { ...defaults.settings, ...(source.settings || {}) };
+  const savedSchemes = dedupeArray(sourceSettings.gradingSchemes, "id");
+  const activeLegacyScheme = savedSchemes.find(
+    (scheme) => scheme.id === sourceSettings.activeGradingSchemeId && !scheme.stage,
+  );
+  const stageSchemes = savedSchemes.map((scheme) => {
+    const normalized = scheme.id === activeLegacyScheme?.id
+      ? { ...scheme, stage: "primary" }
+      : scheme;
+    const isUnmodifiedPrimarySetup = scheme.id === DEFAULT_GRADING_SCHEME.id
+      && JSON.stringify((scheme.bands || []).map(({ code, minPercent, maxPercent }) => [code, minPercent, maxPercent]))
+        === JSON.stringify([["A", 80, 100], ["B", 65, 79.99], ["C", 45, 64.99], ["D", 30, 44.99], ["E", 0, 29.99]]);
+    const isUnmodifiedJhsSetup = scheme.id === "ghana-jhs-ae"
+      && JSON.stringify((scheme.bands || []).map(({ code, minPercent, maxPercent }) => [code, minPercent, maxPercent]))
+        === JSON.stringify([["A", 80, 100], ["B", 65, 79.99], ["C", 45, 64.99], ["D", 30, 44.99], ["E", 0, 29.99]]);
+    const isUnmodifiedShsSetup = scheme.id === "ghana-shs-a-u"
+      && JSON.stringify((scheme.bands || []).map(({ code, minPercent, maxPercent }) => [code, minPercent, maxPercent]))
+        === JSON.stringify([["A", 80, 100], ["B", 70, 79.99], ["C", 60, 69.99], ["D", 50, 59.99], ["E", 40, 49.99], ["F", 30, 39.99], ["G", 20, 29.99], ["U", 0, 19.99]]);
+    const isUnmodifiedKgSetup = scheme.id === "ghana-kg-proficiency"
+      && JSON.stringify((scheme.bands || []).map(({ code, minPercent, maxPercent }) => [code, minPercent, maxPercent]))
+        === JSON.stringify([["G", 0, 49.99], ["S", 50, 79.99], ["B", 80, 100]]);
+    const replacement = isUnmodifiedKgSetup
+      ? GHANA_STAGE_GRADING_SCHEMES.find((item) => item.id === "ghana-kg-proficiency")
+      : isUnmodifiedPrimarySetup
+      ? DEFAULT_GRADING_SCHEME
+      : isUnmodifiedJhsSetup
+        ? GHANA_STAGE_GRADING_SCHEMES.find((item) => item.stage === "jhs")
+        : isUnmodifiedShsSetup
+          ? GHANA_STAGE_GRADING_SCHEMES.find((item) => item.stage === "shs")
+          : null;
+    return replacement
+      ? { ...replacement, bands: replacement.bands.map((band) => ({ ...band })) }
+      : normalized;
+  });
+  for (const defaultScheme of defaults.settings.gradingSchemes) {
+    if (!stageSchemes.some((scheme) => scheme.stage === defaultScheme.stage)) {
+      stageSchemes.push(defaultScheme);
+    }
+  }
 
   return {
     ...defaults,
     ...source,
     settings: {
-      ...defaults.settings,
-      ...(source.settings || {}),
+      ...sourceSettings,
+      gradingSchemes: stageSchemes,
     },
     terms: dedupeArray(source.terms),
     classes: dedupeArray(source.classes),
@@ -558,8 +599,16 @@ function normalizeSchoolState(school) {
     feeStructures: dedupeArray(source.feeStructures),
     feePayments: dedupeArray(source.feePayments),
     expenses: dedupeArray(source.expenses),
-    staff: dedupeArray(source.staff),
+    staff: dedupeArray(source.staff).map((member) => ({
+      ...member,
+      staffCategory: member.staffCategory || member.role || "support_staff",
+    })),
     payrollEntries: dedupeArray(source.payrollEntries),
+    transfers: dedupeArray(source.transfers),
+    campuses: dedupeArray(source.campuses),
+    activeCampusId: source.activeCampusId || "all",
+    logisticsCatalog: dedupeArray(source.logisticsCatalog),
+    logisticsCharges: dedupeArray(source.logisticsCharges),
   };
 }
 
@@ -575,7 +624,11 @@ export function normalizeData(data = {}) {
     machineRecordMetadata: data?.machineRecordMetadata
       ? { ...data.machineRecordMetadata }
       : undefined,
-    settings: { ...emptyData.settings, ...(data?.settings || {}) },
+    settings: {
+      ...emptyData.settings,
+      ...(data?.settings || {}),
+      waterDepots: data?.settings?.waterDepots ?? data?.settings?.waterWarehouses ?? emptyData.settings.waterDepots,
+    },
     school: normalizeSchoolState(data?.school),
     businessDetails: {
       ...emptyData.businessDetails,
@@ -593,6 +646,7 @@ export function normalizeData(data = {}) {
     bagIntake: dedupeArray(data?.bagIntake),
     bagIssuance: dedupeArray(data?.bagIssuance),
     bagUsage: dedupeArray(data?.bagUsage),
+    waterDepotMovements: dedupeArray(data?.waterDepotMovements ?? data?.waterWarehouseMovements),
     productionRuns: dedupeArray(data?.productionRuns),
     sales: dedupeArray(data?.sales),
     creditPaybacks: dedupeArray(data?.creditPaybacks),
@@ -623,6 +677,90 @@ function stableSerialize(value) {
   }
 
   return JSON.stringify(value);
+}
+
+function isPlainRecord(value) {
+  return Boolean(value && typeof value === "object" && !Array.isArray(value));
+}
+
+function mergeThreeWayValue(base, local, remote, path = "schoolSettings") {
+  const localChanged = stableSerialize(local) !== stableSerialize(base);
+  const remoteChanged = stableSerialize(remote) !== stableSerialize(base);
+
+  if (!localChanged) return { value: remote, conflicts: [] };
+  if (!remoteChanged || stableSerialize(local) === stableSerialize(remote)) {
+    return { value: local, conflicts: [] };
+  }
+
+  if (isPlainRecord(base) && isPlainRecord(local) && isPlainRecord(remote)) {
+    const value = {};
+    const conflicts = [];
+    const keys = new Set([
+      ...Object.keys(base),
+      ...Object.keys(local),
+      ...Object.keys(remote),
+    ]);
+    for (const key of keys) {
+      const result = mergeThreeWayValue(
+        base[key],
+        local[key],
+        remote[key],
+        `${path}.${key}`,
+      );
+      if (result.value !== undefined) value[key] = result.value;
+      conflicts.push(...result.conflicts);
+    }
+    return { value, conflicts };
+  }
+
+  return { value: remote, conflicts: [path] };
+}
+
+function rebasePendingSchoolSettings(localCache, remoteData) {
+  const baselineData = localCache?.cloudData || {};
+  const localData = localCache?.data || {};
+  const organizationFields = [
+    "businessDetails",
+    "settings",
+    "expenseCategories",
+    "rollTypes",
+    "bagTypes",
+  ];
+  const mergedOrganizationFields = {};
+  const conflicts = [];
+
+  for (const field of organizationFields) {
+    const merged = mergeThreeWayValue(
+      baselineData[field],
+      localData[field],
+      remoteData?.[field],
+      `organizationSettings.${field}`,
+    );
+    mergedOrganizationFields[field] = merged.value;
+    conflicts.push(...merged.conflicts);
+  }
+
+  const baseline = localCache?.cloudData?.school?.settings || {};
+  const local = localCache?.data?.school?.settings || {};
+  const remote = remoteData?.school?.settings || {};
+  const merged = mergeThreeWayValue(baseline, local, remote);
+  conflicts.push(...merged.conflicts);
+  if (conflicts.length) return { conflicts };
+
+  return {
+    conflicts: [],
+    value: normalizeData({
+      ...remoteData,
+      ...localCache.data,
+      ...mergedOrganizationFields,
+      school: {
+        ...(remoteData.school || {}),
+        ...(localCache.data.school || {}),
+        settings: merged.value,
+      },
+      schoolSettingsRecordUpdatedAt: remoteData.schoolSettingsRecordUpdatedAt,
+    }),
+  };
 }
 
 function getTenantStorageKey(organizationId) {
@@ -752,6 +890,13 @@ async function recoverInterruptedTenantSync(
   submittedData,
   organization,
 ) {
+  // A confirmed optimistic-concurrency conflict means the RPC rejected the
+  // transaction. Do not treat it as an interrupted write and compare the
+  // uncommitted local records against the server; that creates misleading
+  // sync-verify-mismatch errors for every row in the rejected batch.
+  if (syncResult.conflict && !syncResult.outcomeUnknown && !syncResult.writeAccepted) {
+    return syncResult;
+  }
   if (!syncResult.outcomeUnknown && !syncResult.conflict) return syncResult;
 
   try {
@@ -1174,17 +1319,62 @@ async function syncPendingTenantCache(
   tenantStorageKey,
   offlineKey,
 ) {
+  let pendingData = localCache.data;
+  let baselineData = localCache.cloudData;
+
+  if (
+    organization.productId === PRODUCTS.school?.id &&
+    localCache.cloudData?.tenantRecordBaselineVersion === 1 &&
+    remoteResult.data
+  ) {
+    const rebased = rebasePendingSchoolSettings(localCache, remoteResult.data);
+    if (rebased.conflicts.length) {
+      await idbQueueSet({
+        id: `tenant:${organization.id}`,
+        organizationId: organization.id,
+        productId: organization.productId,
+        data: localCache.data,
+        revision: localCache.revision,
+        cloudData: localCache.cloudData,
+        updatedAt: new Date().toISOString(),
+      });
+      return {
+        ...createConflictResult(localCache, remoteResult.data),
+        conflictingRecordIds: rebased.conflicts.map(
+          (path) =>
+            path.startsWith("organizationSettings.")
+              ? `organizationSettings:main:${path}`
+              : `schoolSettings:main:${path}`,
+        ),
+      };
+    }
+    pendingData = rebased.value;
+    baselineData = remoteResult.data;
+  }
+
   await idbQueueSet({
     id: `tenant:${organization.id}`,
     organizationId: organization.id,
     productId: organization.productId,
-    data: localCache.data,
+    data: pendingData,
     revision: localCache.revision,
-    cloudData: localCache.cloudData,
+    cloudData: baselineData,
     updatedAt: new Date().toISOString(),
   });
 
-  if (localCache.cloudData?.tenantRecordBaselineVersion !== 1) {
+  if (pendingData !== localCache.data || baselineData !== localCache.cloudData) {
+    await writeTenantCache(
+      tenantStorageKey,
+      pendingData,
+      localCache.revision,
+      true,
+      baselineData,
+      false,
+      null,
+    );
+  }
+
+  if (baselineData?.tenantRecordBaselineVersion !== 1) {
     return {
       data: localCache.data,
       revision: localCache.revision,
@@ -1195,13 +1385,13 @@ async function syncPendingTenantCache(
 
   const syncResult = await recoverInterruptedTenantSync(
     await syncToSupabase(
-      localCache.data,
+      pendingData,
       organization,
       localCache.revision,
-      localCache.cloudData,
+      baselineData,
     ),
-    localCache.cloudData,
-    localCache.data,
+    baselineData,
+    pendingData,
     organization,
   );
 
@@ -1214,25 +1404,25 @@ async function syncPendingTenantCache(
       try {
         await writeTenantCache(
           tenantStorageKey,
-          localCache.data,
+          pendingData,
           localCache.revision,
           true,
-          localCache.cloudData,
+          baselineData,
           true,
-          localCache.data,
+          pendingData,
         );
 
         if (offlineKey) {
           await updateOfflineSnapshot(
             organization.userId,
             organization,
-            localCache.data,
+            pendingData,
             localCache.revision,
             offlineKey,
             true,
-            localCache.cloudData,
+            baselineData,
             true,
-            localCache.data,
+            pendingData,
           );
         }
       } catch (error) {
@@ -1244,13 +1434,13 @@ async function syncPendingTenantCache(
     }
 
     return {
-      data: localCache.data,
+      data: pendingData,
       revision: localCache.revision,
       syncStatus:
         acceptedButUnreconciled || syncResult.conflict
           ? "conflict"
           : "pending",
-      cloudData: localCache.cloudData,
+      cloudData: baselineData,
     };
   }
 
@@ -1428,10 +1618,10 @@ export async function saveData(
   { offlineKey = null, localOnly = false, cloudData = null } = {},
 ) {
   const tenantStorageKey = getTenantStorageKey(organization?.id);
-  const normalized = normalizeData(data);
+  let normalized = normalizeData(data);
   const localCache = await readTenantCache(tenantStorageKey);
 
-  const cloudBaseline =
+  let cloudBaseline =
     localCache?.cloudData ??
     (!localCache?.pending ? localCache?.data : null) ??
     cloudData;
@@ -1525,6 +1715,66 @@ export async function saveData(
       expectedRevision,
       cloudBaseline,
     );
+
+    if (
+      syncResult.conflict &&
+      organization.productId === PRODUCTS.school?.id &&
+      cloudBaseline?.tenantRecordBaselineVersion === 1
+    ) {
+      const latestRemote = await fetchFromSupabase(organization);
+      if (latestRemote.success && latestRemote.data) {
+        const rebased = rebasePendingSchoolSettings(
+          { data: normalized, cloudData: cloudBaseline },
+          latestRemote.data,
+        );
+        if (!rebased.conflicts.length) {
+          normalized = rebased.value;
+          cloudBaseline = latestRemote.data;
+          await writeTenantCache(
+            tenantStorageKey,
+            normalized,
+            expectedRevision,
+            true,
+            cloudBaseline,
+          );
+          if (offlineKey) {
+            await updateOfflineSnapshot(
+              organization.userId,
+              organization,
+              normalized,
+              expectedRevision,
+              offlineKey,
+              true,
+              cloudBaseline,
+              false,
+              null,
+            );
+          }
+          await idbQueueSet({
+            id: `tenant:${organization.id}`,
+            organizationId: organization.id,
+            productId: organization.productId,
+            data: normalized,
+            revision: expectedRevision,
+            cloudData: cloudBaseline,
+            updatedAt: new Date().toISOString(),
+          });
+          syncResult = await syncToSupabase(
+            normalized,
+            organization,
+            expectedRevision,
+            cloudBaseline,
+          );
+        } else {
+          syncResult.conflictingRecordIds = rebased.conflicts.map(
+            (path) =>
+              path.startsWith("organizationSettings.")
+                ? `organizationSettings:main:${path}`
+                : `schoolSettings:main:${path}`,
+          );
+        }
+      }
+    }
 
     syncResult = await recoverInterruptedTenantSync(
       syncResult,

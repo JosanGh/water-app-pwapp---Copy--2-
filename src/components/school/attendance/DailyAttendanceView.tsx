@@ -1,4 +1,4 @@
-import { useMemo, useState } from "react";
+import { useCallback, useMemo, useState } from "react";
 import { computeAttendanceCounts } from "../engine";
 import type {
   AcademicTerm,
@@ -73,14 +73,14 @@ export default function DailyAttendanceView({
     [attendanceSessions, selectedTermId, selectedClassId, attendanceDate],
   );
 
-  const getStudentStatus = (studentId: string): AttendanceStatus => {
+  const getStudentStatus = useCallback((studentId: string): AttendanceStatus => {
     const key = `${selectedTermId}:${selectedClassId}:${attendanceDate}:${studentId}`;
     if (statusOverrides[key]) return statusOverrides[key];
     const savedEntry = existingSession?.entries.find(
       (e) => e.studentId === studentId,
     );
     return savedEntry?.status ?? "present";
-  };
+  }, [attendanceDate, existingSession, selectedClassId, selectedTermId, statusOverrides]);
 
   const getStudentNote = (studentId: string): string => {
     const key = `${selectedTermId}:${selectedClassId}:${attendanceDate}:${studentId}`;
@@ -124,7 +124,7 @@ export default function DailyAttendanceView({
       else if (st === "excused") excused += 1;
     }
     return { present, absent, late, excused };
-  }, [classStudents, statusOverrides, existingSession, selectedTermId, selectedClassId, attendanceDate]);
+  }, [classStudents, getStudentStatus]);
 
   const handleSaveRollCall = () => {
     if (!canRecord || !selectedClassId) return;

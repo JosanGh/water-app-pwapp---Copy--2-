@@ -12,6 +12,7 @@ import type {
   SchoolRole,
   StudentRecord,
 } from "../types";
+import { createAccessCode, readSchoolImage } from "../imageTools";
 
 export interface AdmissionsViewProps {
   schoolCategory: SchoolCategoryId;
@@ -70,6 +71,7 @@ export default function AdmissionsView({
   const [portalEnabled, setPortalEnabled] = useState<boolean>(true);
   const [portalUsername, setPortalUsername] = useState("");
   const [portalPinOrCode, setPortalPinOrCode] = useState("");
+  const [photoDataUrl, setPhotoDataUrl] = useState("");
   const [notes, setNotes] = useState("");
 
   // Guardian selection or inline creation
@@ -148,6 +150,7 @@ export default function AdmissionsView({
       portalUsername: portalUsername.trim() || undefined,
       portalPinOrCode: portalPinOrCode.trim() || undefined,
       portalEnabled,
+      photoDataUrl: photoDataUrl || undefined,
       scholarshipPercent: parsedScholarship,
       notes: notes.trim() || undefined,
     };
@@ -160,6 +163,7 @@ export default function AdmissionsView({
     setFullName("");
     setPortalUsername("");
     setPortalPinOrCode("");
+    setPhotoDataUrl("");
     setNotes("");
     setGuardianName("");
     setGuardianPhone("");
@@ -207,6 +211,12 @@ export default function AdmissionsView({
         <form onSubmit={handleSubmit} className="space-y-5">
           {/* Student Details */}
           <div className="grid gap-4 rounded-lg border p-4 md:grid-cols-3 dark:border-slate-800">
+            <div className="md:row-span-2">
+              <label className="block text-xs font-medium mb-1">Student photo</label>
+              {photoDataUrl ? <img src={photoDataUrl} alt="Student preview" className="mb-2 h-28 w-24 rounded-xl border object-cover" /> : <div className="mb-2 flex h-28 w-24 items-center justify-center rounded-xl border bg-slate-50 text-center text-xs opacity-60 dark:bg-slate-900">No photo</div>}
+              <input type="file" accept="image/*" disabled={!canAdmit} onChange={async (event) => { const file = event.target.files?.[0]; if (!file) return; try { setPhotoDataUrl(await readSchoolImage(file)); setFeedback("Student photo is ready to save."); } catch (error) { setFeedback(error instanceof Error ? error.message : "Could not load photo."); } }} className="max-w-full text-xs" />
+              <p className="mt-1 text-[11px] opacity-65">Images are compressed for offline sync.</p>
+            </div>
             <div>
               <label className="block text-xs font-medium mb-1">
                 Admission Number
@@ -389,6 +399,8 @@ export default function AdmissionsView({
                     onChange={(e) => setPortalPinOrCode(e.target.value)}
                     className="w-full rounded border px-3 py-2 font-mono text-sm dark:border-slate-700 dark:bg-slate-900"
                   />
+                  <button type="button" disabled={!canAdmit} onClick={() => { try { setPortalPinOrCode(createAccessCode()); } catch (error) { setFeedback(error instanceof Error ? error.message : "Could not generate a code."); } }} className="mt-2 rounded-lg border px-3 py-1.5 text-xs font-semibold dark:border-slate-700">Generate secure access code</button>
+                  <p className="mt-1 text-[11px] opacity-65">The code is stored with the student record so authorized staff can recover or reset it.</p>
                 </div>
               </div>
             )}

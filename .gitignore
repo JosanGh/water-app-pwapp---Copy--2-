@@ -60,6 +60,7 @@ supabase-keys.json
 .supabase/
 supabase/.temp/
 supabase/.branches/
+functions/
 
 # ==============================================================================
 # 5. Editor & IDE Directories (VS Code, JetBrains, etc.)
