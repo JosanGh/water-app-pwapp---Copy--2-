@@ -43,6 +43,7 @@ export default function SchoolSettingsView({
     settings.contactPhone || "",
   );
   const [address, setAddress] = useState(settings.address || "");
+  const [timeZone, setTimeZone] = useState(settings.timeZone || "Africa/Accra");
   const selectedCategory = settings.category;
   const [defaultCurrency, setDefaultCurrency] = useState<CurrencyCode>(
     settings.defaultCurrency || "GHS",
@@ -198,6 +199,7 @@ export default function SchoolSettingsView({
           headteacherName: headteacherName.trim(),
           contactPhone: contactPhone.trim(),
           address: address.trim(),
+          timeZone,
           category: selectedCategory,
           defaultCurrency,
           currencies,
@@ -284,6 +286,27 @@ export default function SchoolSettingsView({
             onChange={(e) => setContactPhone(e.target.value)}
             className="w-full rounded border px-3 py-2 text-sm dark:border-slate-700 dark:bg-slate-900"
           />
+        </div>
+        <div>
+          <label className="block text-xs font-medium mb-1">Workspace time zone</label>
+          <input
+            type="text"
+            required
+            disabled={!canEdit}
+            value={timeZone}
+            onChange={(event) => setTimeZone(event.target.value)}
+            placeholder="Africa/Accra"
+            list="school-time-zones"
+            className="w-full rounded border px-3 py-2 text-sm dark:border-slate-700 dark:bg-slate-900"
+          />
+          <datalist id="school-time-zones">
+            <option value="Africa/Accra" />
+            <option value="Africa/Lagos" />
+            <option value="UTC" />
+            <option value="Europe/London" />
+            <option value="America/New_York" />
+          </datalist>
+          <p className="mt-1 text-[11px] opacity-65">Use a valid IANA time zone; scheduled messages use this setting.</p>
         </div>
         <div className="md:col-span-2">
           <label className="block text-xs font-medium mb-1">Address / Location</label>

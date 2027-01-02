@@ -57,6 +57,7 @@ import CampusesView from "./campus/CampusesView";
 import StudentLogisticsView from "./logistics/StudentLogisticsView";
 import SchoolPaymentsView from "../payout/SchoolPaymentsView";
 import SchoolTransfersView from "./transfers/SchoolTransfersView";
+import SchoolCommunicationsView from "./communications/SchoolCommunicationsView";
 import type {
   AcademicTerm,
   AttendanceSession,
@@ -70,11 +71,11 @@ import type {
   SchoolRole,
   SchoolState,
   SchoolTransferRecord,
+  StudentLifecycleRecord,
   SchoolSubject,
   StaffMember,
   StudentRecord,
   StudentScoreRecord,
-  StudentStatus,
   TimetableSlot,
   TermReportCardSummary,
 } from "./types";
@@ -190,6 +191,7 @@ function createInitialSchoolState(): SchoolState {
     logisticsCatalog: [],
     logisticsCharges: [],
     transfers: [],
+    studentLifecycleRecords: [],
   };
 }
 
@@ -472,7 +474,6 @@ export default function SchoolDashboard({
     updates: Array<{
       studentId: string;
       nextClassId: string;
-      nextStatus?: StudentStatus;
     }>,
   ) => {
     const updateMap = new Map(updates.map((u) => [u.studentId, u]));
@@ -485,12 +486,79 @@ export default function SchoolDashboard({
           return {
             ...stu,
             classId: upd.nextClassId,
-            status: upd.nextStatus ?? stu.status,
           };
         }),
       }),
-      `Promoted/updated ${updates.length} student(s)`,
+      `Promoted ${updates.length} student(s)`,
     );
+  };
+
+  const handleCompleteStudents = (studentIds: string[], effectiveDate: string) => {
+    const completedAt = new Date().toISOString();
+    onUpdateState((prev) => {
+      const selectedIds = new Set(studentIds);
+      const completed = prev.students.filter(
+        (student) => selectedIds.has(student.id) && student.status === "active",
+      );
+      const records: StudentLifecycleRecord[] = completed.map((student) => ({
+        id: `lifecycle-${student.id}-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`,
+        studentId: student.id,
+        studentName: student.fullName,
+        action: "completed",
+        effectiveDate,
+        reason: "Successfully completed the final school level.",
+        recordedAt: completedAt,
+        recordedBy: actorLabel,
+        classId: student.classId,
+      }));
+      const completedIds = new Set(completed.map((student) => student.id));
+      return {
+        ...prev,
+        students: prev.students.map((student) =>
+          completedIds.has(student.id)
+            ? { ...student, status: "graduated", portalEnabled: false }
+            : student,
+        ),
+        studentLifecycleRecords: [...(prev.studentLifecycleRecords ?? []), ...records],
+      };
+    }, `Recorded successful school completion for ${studentIds.length} student(s)`);
+  };
+
+  const handleStudentDeparture = (
+    studentId: string,
+    action: "withdrawn" | "transferred",
+    effectiveDate: string,
+    reason: string,
+    destinationSchool?: string,
+  ) => {
+    const recordedAt = new Date().toISOString();
+    onUpdateState((prev) => {
+      const student = prev.students.find(
+        (item) => item.id === studentId && item.status === "active",
+      );
+      if (!student) return prev;
+      const record: StudentLifecycleRecord = {
+        id: `lifecycle-${student.id}-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`,
+        studentId: student.id,
+        studentName: student.fullName,
+        action: action === "transferred" ? "transferred_out" : "withdrawn",
+        effectiveDate,
+        reason,
+        destinationSchool: action === "transferred" ? destinationSchool?.trim() : undefined,
+        recordedAt,
+        recordedBy: actorLabel,
+        classId: student.classId,
+      };
+      return {
+        ...prev,
+        students: prev.students.map((item) =>
+          item.id === studentId
+            ? { ...item, status: action, portalEnabled: false }
+            : item,
+        ),
+        studentLifecycleRecords: [...(prev.studentLifecycleRecords ?? []), record],
+      };
+    }, `${action === "transferred" ? "Transferred out" : "Withdrew"} student ${studentId}`);
   };
 
   const handleSaveAttendanceSession = (session: AttendanceSession) => {
@@ -756,13 +824,15 @@ export default function SchoolDashboard({
   const renderSection = () => {
     switch (effectivePage) {
       case "school:transfers":
-        return <SchoolTransfersView students={safeState.students} classes={safeState.classes} staff={safeState.staff} campuses={safeState.campuses ?? []} branches={workspaceBranches} transfers={safeState.transfers ?? []} actorLabel={actorLabel} userRole={userRole} onTransferStudents={handleTransferStudents} onTransferStaff={handleTransferStaff} />;
+        return <SchoolTransfersView students={safeState.students} classes={safeState.classes} staff={safeState.staff} campuses={safeState.campuses ?? []} branches={workspaceBranches} transfers={safeState.transfers ?? []} studentLifecycleRecords={safeState.studentLifecycleRecords ?? []} actorLabel={actorLabel} userRole={userRole} onTransferStudents={handleTransferStudents} onTransferStaff={handleTransferStaff} onStudentDeparture={handleStudentDeparture} />;
       case "school:campuses":
         return <CampusesView campuses={safeState.campuses ?? []} activeCampusId={safeState.activeCampusId ?? "all"} classes={safeState.classes} students={safeState.students} staff={safeState.staff} feePayments={safeState.feePayments} defaultCurrency={displayCurrency} currencies={safeState.settings.currencies} userRole={userRole} onSelectActiveCampus={(campusId) => onUpdateState((prev) => ({ ...prev, activeCampusId: campusId }), `Selected campus ${campusId}`)} onSaveCampus={handleSaveCampus} onDeleteCampus={(campusId) => onUpdateState((prev) => ({ ...prev, campuses: (prev.campuses ?? []).filter((item) => item.id !== campusId), activeCampusId: prev.activeCampusId === campusId ? "all" : prev.activeCampusId }), `Deleted campus ${campusId}`)} />;
       case "school:logistics":
         return <StudentLogisticsView terms={safeState.terms} classes={safeState.classes} students={safeState.students} catalog={safeState.logisticsCatalog ?? []} charges={safeState.logisticsCharges ?? []} defaultCurrency={displayCurrency} currencies={safeState.settings.currencies} userRole={userRole} actorLabel={actorLabel} onSaveCatalogItem={(item) => onUpdateState((prev) => ({ ...prev, logisticsCatalog: (prev.logisticsCatalog ?? []).some((row) => row.id === item.id) ? (prev.logisticsCatalog ?? []).map((row) => row.id === item.id ? item : row) : [...(prev.logisticsCatalog ?? []), item] }), `Saved logistics item ${item.name}`)} onDeleteCatalogItem={(itemId) => onUpdateState((prev) => ({ ...prev, logisticsCatalog: (prev.logisticsCatalog ?? []).filter((item) => item.id !== itemId) }), `Deleted logistics item ${itemId}`)} onAddCharges={(rows) => onUpdateState((prev) => ({ ...prev, logisticsCharges: [...(prev.logisticsCharges ?? []), ...rows] }), `Added ${rows.length} student logistics charges`)} onRecordChargePayment={(chargeId, amountGhs) => onUpdateState((prev) => ({ ...prev, logisticsCharges: (prev.logisticsCharges ?? []).map((charge) => charge.id === chargeId ? { ...charge, amountPaidGhs: Math.min(charge.totalGhs, charge.amountPaidGhs + amountGhs), status: charge.amountPaidGhs + amountGhs >= charge.totalGhs ? "billed" : "pending_payment" } : charge) }), `Recorded logistics payment ${chargeId}`)} onMarkChargeIssued={(chargeId, issuedBy) => onUpdateState((prev) => ({ ...prev, logisticsCharges: (prev.logisticsCharges ?? []).map((charge) => charge.id === chargeId ? { ...charge, status: "issued", issuedAt: new Date().toISOString().slice(0, 10), issuedBy } : charge) }), `Issued logistics item ${chargeId}`)} onDeleteCharge={(chargeId) => onUpdateState((prev) => ({ ...prev, logisticsCharges: (prev.logisticsCharges ?? []).filter((charge) => charge.id !== chargeId) }), `Deleted logistics charge ${chargeId}`)} />;
       case "school:payments":
         return organizationId ? <SchoolPaymentsView organizationId={organizationId} organizationName={organizationName || safeState.settings.schoolName || "School"} userRole={userRole} /> : <p className="rounded-xl border p-4 text-sm">Organization context is unavailable for payments.</p>;
+      case "school:communications":
+        return organizationId ? <SchoolCommunicationsView organizationId={organizationId} organizationName={organizationName || safeState.settings.schoolName || "School"} schoolState={safeState} userRole={userRole} /> : <p className="rounded-xl border p-4 text-sm">Organization context is unavailable for communications.</p>;
       case "school:analytics":
         return (
           <AnalyticsReportsView schoolState={safeState} userRole={userRole} />
@@ -930,6 +1000,7 @@ export default function SchoolDashboard({
             students={safeState.students}
             userRole={userRole}
             onPromoteStudents={handlePromoteStudents}
+            onCompleteStudents={handleCompleteStudents}
           />
         );
 

@@ -68,6 +68,7 @@ export default function StudentsDirectoryView({
   const [statusFilter, setStatusFilter] = useState<StudentStatus | "all">(
     "active",
   );
+  const [phoneDrafts, setPhoneDrafts] = useState<Record<string, string>>({});
   const [selectedCardId, setSelectedCardId] = useState<string | null>(null);
   const [revealedCodeId, setRevealedCodeId] = useState<string | null>(null);
   const canRecoverCodes = userRole === "owner" || userRole === "manager";
@@ -212,8 +213,9 @@ export default function StudentsDirectoryView({
                     <div className="flex items-center gap-2.5">
                       {stu.photoDataUrl ? <img src={stu.photoDataUrl} alt="" className="h-10 w-10 rounded-full border object-cover" /> : <div className="flex h-10 w-10 items-center justify-center rounded-full bg-cyan-50 text-xs font-bold text-cyan-800 dark:bg-cyan-950">{stu.fullName.split(/\s+/).slice(0, 2).map((part) => part[0]).join("").toUpperCase()}</div>}
                       <div><div className="font-medium">{stu.fullName}</div>
+                    {canManage ? <input aria-label={`Phone number for ${stu.fullName}`} type="tel" value={Object.prototype.hasOwnProperty.call(phoneDrafts, stu.id) ? phoneDrafts[stu.id] : (stu.phone || "")} onChange={(event) => setPhoneDrafts((drafts) => ({ ...drafts, [stu.id]: event.target.value }))} onBlur={() => { if (!Object.prototype.hasOwnProperty.call(phoneDrafts, stu.id)) return; const phone = phoneDrafts[stu.id].trim(); if (phone !== (stu.phone || "")) onUpdateStudent(stu.id, { phone: phone || undefined }); setPhoneDrafts((drafts) => { const next = { ...drafts }; delete next[stu.id]; return next; }); }} placeholder="Add student phone" className="mt-1 w-full max-w-48 rounded border px-2 py-1 text-xs dark:border-slate-700 dark:bg-slate-900" /> : stu.phone && <div className="text-xs opacity-70">{stu.phone}</div>}
                     <div className="text-xs opacity-70 capitalize">
-                      {stu.gender} • {stu.boardingStatus}
+                      {stu.gender} • {stu.boardingStatus} • {stu.status}
                       </div>
                     </div>
                     </div>

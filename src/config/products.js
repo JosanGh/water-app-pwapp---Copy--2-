@@ -75,8 +75,6 @@ export const SCHOOL_LEVEL_CATEGORIES = SCHOOL_CATEGORIES;
 
 export const SCHOOL_NAV_ITEMS = Object.freeze([
   { id: "school:overview", label: "Overview", icon: "LayoutDashboard" },
-  { id: "school:campuses", label: "Campuses", icon: "Building2", roles: ["owner", "manager"] },
-  { id: "school:payments", label: "Payments & Withdrawals", icon: "Landmark", roles: ["owner", "manager"] },
   { id: "school:transfers", label: "Student & Teacher Transfers", icon: "ArrowLeftRight", roles: ["owner", "manager"] },
   { id: "school:analytics", label: "Analytics & Reports", icon: "BarChart3", roles: ["owner", "manager", "teacher", "cashier"] },
   {
@@ -144,6 +142,9 @@ export const SCHOOL_NAV_ITEMS = Object.freeze([
   },
   { id: "school:portal", label: "Student Portal", icon: "UserCheck" },
   { id: "workspace:branches", label: "Sub-branches", icon: "Network", roles: ["owner"] },
+  { id: "school:campuses", label: "Campuses", icon: "Building2", roles: ["owner", "manager"] },
+  { id: "school:communications", label: "SMS, WhatsApp & Bundles", icon: "MessageSquare", roles: ["owner", "manager"] },
+  { id: "school:payments", label: "Payments & Withdrawals", icon: "Landmark", roles: ["owner", "manager"] },
   { id: "school:settings", label: "School Settings", icon: "Settings" },
   { id: "audit", label: "Audit Log", icon: "ClipboardList", roles: ["owner"] },
 ]);
@@ -151,7 +152,6 @@ export const SCHOOL_NAV_ITEMS = Object.freeze([
 
 export const CHURCH_NAV_ITEMS = Object.freeze([
   { id: "church:overview", label: "Dashboard", icon: "LayoutDashboard" },
-  { id: "workspace:payments", label: "Payments & Collections", icon: "Wallet" },
 
   {
     id: "church:membership-group",
@@ -236,6 +236,7 @@ export const CHURCH_NAV_ITEMS = Object.freeze([
     ],
   },
 
+  { id: "workspace:payments", label: "Payments & Collections", icon: "Wallet" },
   { id: "church:settings", label: "Church Settings", icon: "Settings" },
   {
     id: "church:member-portal",

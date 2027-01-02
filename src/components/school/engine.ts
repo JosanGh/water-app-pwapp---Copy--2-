@@ -106,6 +106,7 @@ export function createDefaultSchoolState(): SchoolState {
       })),
       headteacherName: "",
       contactPhone: "",
+      timeZone: "Africa/Accra",
       address: "",
     },
     terms: [],
@@ -216,6 +217,23 @@ export function isStageAllowedInCategory(
   return getAllowedStagesForCategory(category).includes(stage);
 }
 
+export function isTerminalSchoolClass(
+  category: SchoolCategoryId,
+  classes: readonly SchoolClass[],
+  classId: string,
+): boolean {
+  const allowedStages = getAllowedStagesForCategory(category);
+  const finalStage = allowedStages[allowedStages.length - 1];
+  const schoolClass = classes.find((item) => item.id === classId && item.active);
+  if (!schoolClass || schoolClass.stage !== finalStage) return false;
+
+  const finalStageClasses = classes.filter(
+    (item) => item.active && item.stage === finalStage,
+  );
+  const highestLevel = Math.max(...finalStageClasses.map((item) => item.levelOrder));
+  return schoolClass.levelOrder === highestLevel;
+}
+
 export function getSchoolStateForCategory(
   state: SchoolState,
   category: SchoolCategoryId,
@@ -272,6 +290,9 @@ export function getSchoolStateForCategory(
     feePayments: state.feePayments.filter((payment) =>
       studentIds.has(payment.studentId),
     ),
+    studentLifecycleRecords: (state.studentLifecycleRecords ?? []).filter((record) =>
+      studentIds.has(record.studentId),
+    ),
   };
 }
 
@@ -292,6 +313,7 @@ export function getSchoolStateForRole(
       staff: [],
       payrollEntries: [],
       logisticsCharges: [],
+      studentLifecycleRecords: [],
     };
   }
 
@@ -307,6 +329,7 @@ export function getSchoolStateForRole(
       staff: [],
       payrollEntries: [],
       transfers: [],
+      studentLifecycleRecords: [],
     };
   }
 
@@ -320,7 +343,7 @@ export function getSchoolStateForRole(
       students: [], attendanceSessions: [], scores: [], reportRemarks: [],
       feeStructures: [], feePayments: [], expenses: [], staff: [],
       payrollEntries: [], campuses: [], logisticsCatalog: [],
-      logisticsCharges: [], transfers: [],
+      logisticsCharges: [], transfers: [], studentLifecycleRecords: [],
     };
   }
 
@@ -346,7 +369,7 @@ export function getSchoolStateForRole(
     feeStructures: state.feeStructures,
     feePayments: state.feePayments.filter((item) => studentIds.has(item.studentId)),
     expenses: [], staff: [], payrollEntries: [], campuses: [],
-    logisticsCatalog: [], logisticsCharges: [], transfers: [],
+    logisticsCatalog: [], logisticsCharges: [], transfers: [], studentLifecycleRecords: [],
   };
 }
 
@@ -388,6 +411,7 @@ export function getSchoolStateForBranch(
     payrollEntries: state.payrollEntries.filter((item) => staff.some((member) => member.id === item.staffId)),
     logisticsCharges: (state.logisticsCharges ?? []).filter((item) => studentIds.has(item.studentId)),
     transfers: (state.transfers ?? []).filter((item) => item.fromBranchId === branchId || item.toBranchId === branchId),
+    studentLifecycleRecords: (state.studentLifecycleRecords ?? []).filter((item) => studentIds.has(item.studentId)),
   };
 }
 

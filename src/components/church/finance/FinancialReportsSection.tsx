@@ -10,6 +10,7 @@ import {
   type ChurchFinanceTransfer,
 } from "../services/churchFinanceTransfers";
 import type { ChurchBranch } from "../services/churchMembers";
+import { loadChurchProfile, type ChurchProfile } from "../services/churchSettings";
 
 type Props = {
   organizationId?: string;
@@ -45,6 +46,16 @@ export default function FinancialReportsSection({
   organizationId,
   showToast,
 }: Props) {
+  const [churchProfile, setChurchProfile] = useState<ChurchProfile | null>(null);
+  useEffect(() => {
+    let active = true;
+    if (!organizationId) return () => { active = false; };
+    void loadChurchProfile(organizationId).then((profile) => {
+      if (active) setChurchProfile(profile);
+    }).catch((error) => console.error("Unable to load Church report details:", error));
+    return () => { active = false; };
+  }, [organizationId]);
+
   const [transactions, setTransactions] = useState<ChurchFinanceTransaction[]>([]);
   const [transfers, setTransfers] = useState<ChurchFinanceTransfer[]>([]);
   const [branches, setBranches] = useState<ChurchBranch[]>([]);
@@ -376,6 +387,14 @@ export default function FinancialReportsSection({
 
   return (
     <div className="space-y-6">
+      <div className="hidden items-center gap-4 border-b border-gray-300 pb-4 print:flex">
+        {churchProfile?.logo_url && <img src={churchProfile.logo_url} alt="Church logo" className="h-16 w-16 object-contain" />}
+        <div>
+          <h1 className="text-2xl font-bold text-gray-900">{churchProfile?.name || "Church"}</h1>
+          <p className="text-sm text-gray-700">{[churchProfile?.address, churchProfile?.city, churchProfile?.region, churchProfile?.country].filter(Boolean).join(", ")}</p>
+          <p className="text-sm text-gray-700">{[churchProfile?.phone, churchProfile?.email, churchProfile?.website].filter(Boolean).join(" · ")}</p>
+        </div>
+      </div>
       <div className="flex flex-wrap items-start justify-between gap-3">
         <div>
           <h2 className="text-xl font-bold text-gray-900">

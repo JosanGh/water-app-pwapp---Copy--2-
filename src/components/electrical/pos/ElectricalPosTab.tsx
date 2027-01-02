@@ -45,7 +45,7 @@ interface ElectricalPosTabProps {
     nextProducts: ElectricalProduct[],
     options?: { printReceipt?: boolean },
   ) => boolean | void | Promise<boolean | void>;
-  onSaveQuote: (quote: ElectricalQuote) => void;
+  onSaveQuote: (quote: ElectricalQuote) => boolean | void | Promise<boolean | void>;
   showToast?: (msg: string, tone?: "ok" | "warn") => void;
   organizationId?: string;
 }
@@ -77,6 +77,8 @@ export const ElectricalPosTab = memo(function ElectricalPosTab({
   const [projectName, setProjectName] = useState("");
   const checkoutLock = useRef(false);
   const [checkoutPending, setCheckoutPending] = useState(false);
+  const quoteLock = useRef(false);
+  const [quotePending, setQuotePending] = useState(false);
   const [paystackMomoReference, setPaystackMomoReference] = useState("");
   const checkoutFormRef = useRef<HTMLFormElement>(null);
   const { active: paymentsActive } = useWorkspacePaymentsAccess(organizationId, "electrical-shop");
@@ -382,8 +384,8 @@ export const ElectricalPosTab = memo(function ElectricalPosTab({
     }
   };
 
-  const handleCreateQuote = () => {
-    if (isMigrationLocked) return;
+  const handleCreateQuote = async () => {
+    if (quoteLock.current || isMigrationLocked) return;
     if (!cart.length) {
       showToast?.("Add items to create a contractor quote.", "warn");
       return;
@@ -421,8 +423,20 @@ export const ElectricalPosTab = memo(function ElectricalPosTab({
       branchId,
     };
 
-    onSaveQuote(quote);
-    clearForm();
+    quoteLock.current = true;
+    setQuotePending(true);
+    try {
+      const saved = await onSaveQuote(quote);
+      if (saved !== false) clearForm();
+    } catch (error) {
+      showToast?.(
+        error instanceof Error ? error.message : "Could not save the contractor quote.",
+        "warn",
+      );
+    } finally {
+      quoteLock.current = false;
+      setQuotePending(false);
+    }
   };
 
   return (
@@ -737,11 +751,11 @@ export const ElectricalPosTab = memo(function ElectricalPosTab({
           <div className="grid grid-cols-1 gap-2 sm:grid-cols-3">
             <button
               type="button"
-              disabled={cart.length === 0 || isMigrationLocked || checkoutPending}
-              onClick={handleCreateQuote}
+              disabled={cart.length === 0 || isMigrationLocked || checkoutPending || quotePending}
+              onClick={() => void handleCreateQuote()}
               className="rounded-lg border border-[#0B3B45] dark:border-[#6EE7B7] py-2 px-3 text-xs font-bold text-[#0B3B45] dark:text-[#6EE7B7] inline-flex items-center justify-center gap-1 disabled:opacity-40"
             >
-              <FileText size={13} /> Save Quote
+              <FileText size={13} /> {quotePending ? "Saving Quote…" : "Save Quote"}
             </button>
             <button
               type="submit"

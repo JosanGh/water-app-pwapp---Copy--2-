@@ -1,6 +1,7 @@
 
 import { useState } from "react";
 import ChurchProfileSection from "./ChurchProfileSection";
+import type { ChurchProfile } from "../services/churchSettings";
 import ChurchGeneralPreferencesSection from "./ChurchGeneralPreferencesSection";
 import ChurchMembershipSettingsSection from "./ChurchMembershipSettingsSection";
 import ChurchStructureSettingsSection from "./ChurchStructureSettingsSection";
@@ -16,6 +17,7 @@ import { canAccessChurchGlobalSettings } from "../../../config/roles";
 type Props = {
   organizationId?: string;
   organizationName?: string;
+  onProfileUpdated?: (profile: ChurchProfile) => void;
   churchRoleContext?: {
     globalRole?: string;
     churchRoles?: Array<
@@ -103,6 +105,7 @@ const SETTINGS_SECTIONS = [
 export default function ChurchSettingsSection({
   organizationId,
   organizationName,
+  onProfileUpdated,
   churchRoleContext,
   showToast,
 }: Props) {
@@ -199,6 +202,7 @@ export default function ChurchSettingsSection({
             <ChurchProfileSection
               organizationId={organizationId}
               organizationName={organizationName}
+              onProfileUpdated={onProfileUpdated}
               showToast={showToast}
             />
           ) : activeSection === "general" ? (

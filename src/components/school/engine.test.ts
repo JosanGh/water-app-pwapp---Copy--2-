@@ -15,8 +15,11 @@ import {
   formatCurrencyAmount,
   getAllowedStagesForCategory,
   getSchoolStateForCategory,
+  getSchoolStateForRole,
   isRouteAllowedForRole,
+  isTerminalSchoolClass,
   isStageAllowedInCategory,
+  mergeSchoolRoleUpdate,
   resolveGradeBand,
 } from "./engine.ts";
 import type {
@@ -388,6 +391,46 @@ describe("school engine — 10 school categories and subscription rules", () => 
       false,
     );
   });
+
+  it("only allows successful completion from the highest class in the category's final stage", () => {
+    const classes: SchoolClass[] = [
+      { id: "basic-6", name: "Basic 6", stage: "primary", levelOrder: 6, active: true },
+      { id: "jhs-1", name: "JHS 1", stage: "jhs", levelOrder: 7, active: true },
+      { id: "jhs-3", name: "JHS 3", stage: "jhs", levelOrder: 9, active: true },
+    ];
+
+    assert.equal(isTerminalSchoolClass("creche_to_primary_only", classes, "basic-6"), true);
+    assert.equal(isTerminalSchoolClass("primary_to_jhs_only", classes, "basic-6"), false);
+    assert.equal(isTerminalSchoolClass("primary_to_jhs_only", classes, "jhs-1"), false);
+    assert.equal(isTerminalSchoolClass("primary_to_jhs_only", classes, "jhs-3"), true);
+  });
+
+  it("keeps lifecycle history private to school owners and managers", () => {
+    const state = makeSampleState();
+    state.studentLifecycleRecords = [{
+      id: "lifecycle-1",
+      studentId: "stu-1",
+      studentName: "Ama Mensah",
+      action: "transferred_out",
+      effectiveDate: "2026-12-01",
+      reason: "Family relocation",
+      destinationSchool: "New School",
+      recordedAt: "2026-12-01T10:00:00.000Z",
+      recordedBy: "Owner",
+      classId: "cls-b4",
+    }];
+
+    const teacherView = getSchoolStateForRole(state, "teacher");
+    assert.deepEqual(teacherView.studentLifecycleRecords, []);
+    const updatedTeacherView = {
+      ...teacherView,
+      students: teacherView.students.map((student) =>
+        student.id === "stu-1" ? { ...student, phone: "+233200000000" } : student,
+      ),
+    };
+    const merged = mergeSchoolRoleUpdate(state, teacherView, updatedTeacherView);
+    assert.deepEqual(merged.studentLifecycleRecords, state.studentLifecycleRecords);
+  });
 });
 
 describe("school engine — currency conversions and GHS default", () => {
@@ -466,6 +509,11 @@ describe("school engine — grading, ranking, fees, and roles", () => {
 
     assert.equal(isRouteAllowedForRole("school:settings", "owner"), true);
     assert.equal(isRouteAllowedForRole("school:settings", "manager"), false);
+    assert.equal(isRouteAllowedForRole("school:communications", "owner"), true);
+    assert.equal(isRouteAllowedForRole("school:communications", "manager"), true);
+    assert.equal(isRouteAllowedForRole("school:communications", "cashier"), false);
+    assert.equal(isRouteAllowedForRole("school:communications", "teacher"), false);
+    assert.equal(isRouteAllowedForRole("school:communications", "student"), false);
     assert.equal(isRouteAllowedForRole("school:fee-pos", "cashier"), true);
     assert.equal(isRouteAllowedForRole("school:scores", "teacher"), true);
     assert.equal(isRouteAllowedForRole("school:payroll", "teacher"), false);

@@ -40,6 +40,7 @@ import {
   getChurchDashboardCounts,
   type ChurchDashboardCounts,
 } from "./services/churchDashboard";
+import { loadChurchProfile, type ChurchProfile } from "./services/churchSettings";
 
 import { createDefaultChurchState } from "./engine";
 import type { ChurchState } from "./types";
@@ -95,11 +96,30 @@ export default function ChurchDashboard({
   const [upcomingActivityCount, setUpcomingActivityCount] = useState(0);
   const [activitiesLoading, setActivitiesLoading] = useState(true);
   const [activitiesError, setActivitiesError] = useState("");
+  const [churchProfile, setChurchProfile] = useState<ChurchProfile | null>(null);
+  const churchLogoUrl = churchProfile?.logo_url || null;
 
   const churchState: ChurchState = useMemo(
     () => createDefaultChurchState(),
     [],
   );
+
+  useEffect(() => {
+    let cancelled = false;
+    setChurchProfile(null);
+
+    if (!organization?.id) return () => { cancelled = true; };
+
+    void loadChurchProfile(organization.id)
+      .then((profile) => {
+        if (!cancelled) setChurchProfile(profile);
+      })
+      .catch((error: unknown) => {
+        console.error("Unable to load the Church logo:", error);
+      });
+
+    return () => { cancelled = true; };
+  }, [organization?.id]);
 
   // Load accessible Church branches.
   useEffect(() => {
@@ -481,6 +501,7 @@ export default function ChurchDashboard({
           <ChurchSettingsSection
             organizationId={organization?.id}
             organizationName={organization?.name}
+            onProfileUpdated={setChurchProfile}
             churchRoleContext={churchRoleContext}
             showToast={showToast}
           />
@@ -506,14 +527,27 @@ export default function ChurchDashboard({
       <header className="flex flex-col gap-4 rounded-3xl border border-emerald-900/10 bg-gradient-to-br from-[#123E32] via-[#17634B] to-[#25816A] p-5 text-white shadow-lg shadow-emerald-950/10 sm:flex-row sm:items-center sm:justify-between sm:p-6">
         <div className="flex min-w-0 items-center gap-4">
           <span className="flex h-12 w-12 shrink-0 items-center justify-center rounded-2xl border border-white/15 bg-white/10">
-            <Church className="h-6 w-6 text-emerald-100" />
+            {churchLogoUrl ? (
+              <img
+                src={churchLogoUrl}
+                alt={`${organization?.name || "Church"} logo`}
+                className="h-full w-full rounded-2xl bg-white p-1 object-contain"
+                onError={() => setChurchProfile((current) =>
+                  current?.logo_url === churchLogoUrl
+                    ? { ...current, logo_url: null }
+                    : current,
+                )}
+              />
+            ) : (
+              <Church className="h-6 w-6 text-emerald-100" />
+            )}
           </span>
           <div className="min-w-0">
             <p className="text-[10px] font-bold uppercase tracking-[0.2em] text-emerald-100/75">
               Church management
             </p>
             <h1 className="mt-0.5 truncate font-display text-2xl font-extrabold tracking-tight sm:text-3xl">
-              {organization?.name || "Church workspace"}
+              {churchProfile?.name || organization?.name || "Church workspace"}
             </h1>
           </div>
         </div>

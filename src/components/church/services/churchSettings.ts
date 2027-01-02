@@ -37,7 +37,9 @@ function normalizeProfile(
 ): ChurchProfile {
   return {
     organization_id: organizationId,
-    name: organizationName,
+    // church_profile is the editable source of truth. The organization name is
+    // only a fallback for older organizations without a profile row.
+    name: profile?.name?.trim() || organizationName,
     logo_url: profile?.logo_url ?? null,
     address: profile?.address ?? null,
     city: profile?.city ?? null,

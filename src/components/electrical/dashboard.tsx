@@ -335,6 +335,13 @@ export function ElectricalShopDashboard({
   const currentTab: ElectricalTabId = allowedElectricalTabs.includes(requestedTab)
     ? requestedTab
     : "pos";
+  useEffect(() => {
+    if (!isOwner || requestedTab !== "transfers" || activeBranchId === MAIN_BRANCH_ID) return;
+    setSelectedBranchId(MAIN_BRANCH_ID);
+    if (typeof window !== "undefined") {
+      window.sessionStorage.setItem(branchSelectionKey, MAIN_BRANCH_ID);
+    }
+  }, [activeBranchId, branchSelectionKey, isOwner, requestedTab]);
 
   const [receiptSale, setReceiptSale] = useState<ElectricalSaleRecord | null>(null);
   useEffect(() => {

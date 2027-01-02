@@ -1,5 +1,6 @@
 import React, { useCallback, useState, useEffect } from "react";
 import { PRODUCT_OPTIONS, getProduct } from "../../config/products";
+import { SchoolCommunicationsPricing } from "./SchoolCommunicationsPricing";
 
 const SCHOOL_CATEGORIES = getProduct("school")?.categories ?? [];
 
@@ -502,6 +503,8 @@ export function SubscriptionAdminPortal({ supabase, showToast }) {
         </div>
         <div className="flex justify-end"><button type="submit" disabled={paymentsAddonLoading || paymentsAddonBusy || !selectedProductId} className="rounded-lg bg-cyan-800 px-4 py-2 text-xs font-semibold text-white disabled:opacity-50">{paymentsAddonBusy ? "Saving…" : "Save Payments access prices"}</button></div>
       </form>
+
+      <SchoolCommunicationsPricing supabase={supabase} showToast={showToast} />
 
       <form
         onSubmit={saveBranchDiscount}

@@ -9,7 +9,7 @@
     "lint": "oxlint",
     "preview": "vite preview",
     "typecheck": "tsc --noEmit",
-    "test": "node --experimental-strip-types --test src/lib/indexedDb.test.js src/components/electrical/engine.test.ts src/components/supermarket/engine.test.ts src/components/pharmacy/engine.test.ts src/components/school/engine.test.ts src/components/school/integration.test.ts",
+    "test": "node --experimental-strip-types --test src/lib/indexedDb.test.js src/lib/smsCredits.test.ts src/lib/zonedDateTime.test.ts src/components/electrical/engine.test.ts src/components/supermarket/engine.test.ts src/components/pharmacy/engine.test.ts src/components/school/engine.test.ts src/components/school/integration.test.ts",
     "test:school": "node --experimental-strip-types --test src/components/school/engine.test.ts"
   },
   "dependencies": {

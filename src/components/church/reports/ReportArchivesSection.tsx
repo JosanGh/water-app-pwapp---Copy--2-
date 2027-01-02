@@ -14,6 +14,7 @@ import {
   type ChurchReportArchive,
   type ChurchReportType,
 } from "../services/churchReportArchives";
+import { loadChurchProfile, type ChurchProfile } from "../services/churchSettings";
 
 // ------------------------------------------------------
 // Types
@@ -200,6 +201,15 @@ export default function ReportArchivesSection({
   organizationId,
   showToast,
 }: Props) {
+  const [churchProfile, setChurchProfile] = useState<ChurchProfile | null>(null);
+  useEffect(() => {
+    let active = true;
+    if (!organizationId) return () => { active = false; };
+    void loadChurchProfile(organizationId).then((profile) => {
+      if (active) setChurchProfile(profile);
+    }).catch((error) => console.error("Unable to load Church report details:", error));
+    return () => { active = false; };
+  }, [organizationId]);
   const printRef = React.useRef<HTMLDivElement>(null);
   const [archives, setArchives] = useState<ChurchReportArchive[]>([]);
   const [branches, setBranches] = useState<ChurchBranch[]>([]);
@@ -675,6 +685,14 @@ export default function ReportArchivesSection({
           ref={printRef}
           className="archive-print-area space-y-4 rounded-xl border border-gray-200 bg-white p-5 shadow-sm"
         >
+          <div className="flex items-center gap-4 border-b border-gray-200 pb-4">
+            {churchProfile?.logo_url && <img src={churchProfile.logo_url} alt="Church logo" className="h-16 w-16 object-contain" />}
+            <div>
+              <h2 className="text-xl font-bold text-gray-900">{churchProfile?.name || "Church"}</h2>
+              <p className="text-sm text-gray-600">{[churchProfile?.address, churchProfile?.city, churchProfile?.region, churchProfile?.country].filter(Boolean).join(", ")}</p>
+              <p className="text-sm text-gray-600">{[churchProfile?.phone, churchProfile?.email, churchProfile?.website].filter(Boolean).join(" · ")}</p>
+            </div>
+          </div>
           <div className="flex flex-wrap items-start justify-between gap-3 border-b border-gray-200 pb-4">
             <div>
               <p className="text-xs font-semibold uppercase tracking-wide text-gray-500">

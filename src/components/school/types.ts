@@ -110,6 +110,7 @@ export interface StudentRecord {
   id: string;
   admissionNumber: string;
   fullName: string;
+  phone?: string;
   dateOfBirth: string; // ISO YYYY-MM-DD
   gender: "Male" | "Female" | string;
   classId: string;
@@ -279,6 +280,7 @@ export interface SchoolSettings {
   headteacherName?: string;
   contactPhone?: string;
   address?: string;
+  timeZone?: string;
 }
 
 export interface SchoolState {
@@ -302,6 +304,20 @@ export interface SchoolState {
   logisticsCatalog?: LogisticsCatalogItem[];
   logisticsCharges?: StudentLogisticsCharge[];
   transfers?: SchoolTransferRecord[];
+  studentLifecycleRecords?: StudentLifecycleRecord[];
+}
+
+export interface StudentLifecycleRecord {
+  id: string;
+  studentId: string;
+  studentName: string;
+  action: "completed" | "withdrawn" | "transferred_out";
+  effectiveDate: string;
+  reason: string;
+  destinationSchool?: string;
+  recordedAt: string;
+  recordedBy: string;
+  classId?: string;
 }
 
 export interface SchoolTransferRecord {

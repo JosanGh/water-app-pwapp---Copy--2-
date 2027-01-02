@@ -30,9 +30,9 @@ export function PolicyConsentCheckbox({
           >
             Terms of Service &amp; Privacy Notice
           </button>{" "}
-          (v.{POLICY_VERSION}), including one included active sub-branch per
-          workspace, paid add-ons for additional branches, and pay-as-you-go
-          SMS terms.
+          (v.{POLICY_VERSION}), including branch limits, School SMS/WhatsApp
+          and data-bundle charges, scheduled-message and 90-day history terms,
+          and the organization's responsibilities for student records.
         </span>
       </label>
     </div>

@@ -212,6 +212,9 @@ describe("integration — role-based route guards", () => {
     assert.equal(resolveGuardedRouteForTest("school:settings", "owner"), "school:settings");
     assert.equal(resolveGuardedRouteForTest("school:settings", "manager"), "school:overview");
     assert.equal(resolveGuardedRouteForTest("school:payroll", "manager"), "school:payroll");
+    assert.equal(resolveGuardedRouteForTest("school:communications", "owner"), "school:communications");
+    assert.equal(resolveGuardedRouteForTest("school:communications", "manager"), "school:communications");
+    assert.equal(resolveGuardedRouteForTest("school:communications", "cashier"), "school:overview");
 
     assert.equal(resolveGuardedRouteForTest("school:scores", "teacher"), "school:scores");
     assert.equal(resolveGuardedRouteForTest("school:fee-pos", "teacher"), "school:overview");

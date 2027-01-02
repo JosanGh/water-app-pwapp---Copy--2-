@@ -10,6 +10,7 @@ import {
 type Props = {
   organizationId?: string;
   organizationName?: string;
+  onProfileUpdated?: (profile: ChurchProfile) => void;
   showToast?: (message: string, type?: string) => void;
 };
 
@@ -40,6 +41,7 @@ const FIELDS: {
 
 export default function ChurchProfileSection({
   organizationId,
+  onProfileUpdated,
   showToast,
 }: Props) {
   const [profile, setProfile] = useState<ChurchProfile | null>(null);
@@ -157,12 +159,14 @@ export default function ChurchProfileSection({
       const { data } = supabase.storage
         .from("church-logos")
         .getPublicUrl(filePath);
+      const logoUrl = new URL(data.publicUrl);
+      logoUrl.searchParams.set("v", Date.now().toString());
 
       setProfile((current) =>
         current
           ? {
               ...current,
-              logo_url: data.publicUrl,
+              logo_url: logoUrl.toString(),
             }
           : current,
       );
@@ -226,6 +230,7 @@ export default function ChurchProfileSection({
 
       setProfile(savedProfile);
       setLogoPreview("");
+      onProfileUpdated?.(savedProfile);
 
       showToast?.("Church profile saved successfully.", "success");
     } catch (err) {

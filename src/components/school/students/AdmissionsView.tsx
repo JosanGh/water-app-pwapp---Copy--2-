@@ -60,6 +60,7 @@ export default function AdmissionsView({
 
   const [admissionNumber, setAdmissionNumber] = useState(generatedAdmissionNo);
   const [fullName, setFullName] = useState("");
+  const [studentPhone, setStudentPhone] = useState("");
   const [dateOfBirth, setDateOfBirth] = useState("2015-01-01");
   const [gender, setGender] = useState<"Male" | "Female">("Female");
   const [classId, setClassId] = useState<string>(eligibleClasses[0]?.id ?? "");
@@ -140,6 +141,7 @@ export default function AdmissionsView({
       id: `stu-${Date.now()}`,
       admissionNumber: admissionNumber.trim() || generatedAdmissionNo,
       fullName: trimmedName,
+      phone: studentPhone.trim() || undefined,
       dateOfBirth,
       gender,
       classId: effectiveClassId,
@@ -161,6 +163,7 @@ export default function AdmissionsView({
       `Admitted ${student.fullName} (${student.admissionNumber}) successfully.`,
     );
     setFullName("");
+    setStudentPhone("");
     setPortalUsername("");
     setPortalPinOrCode("");
     setPhotoDataUrl("");
@@ -241,6 +244,20 @@ export default function AdmissionsView({
                 placeholder="e.g., Abena Kyei-Mensah"
                 value={fullName}
                 onChange={(e) => handleFullNameChange(e.target.value)}
+                className="w-full rounded border px-3 py-2 text-sm dark:border-slate-700 dark:bg-slate-900"
+              />
+            </div>
+
+            <div>
+              <label className="block text-xs font-medium mb-1">
+                Student phone (for direct messages)
+              </label>
+              <input
+                type="tel"
+                disabled={!canAdmit}
+                placeholder="+233..."
+                value={studentPhone}
+                onChange={(e) => setStudentPhone(e.target.value)}
                 className="w-full rounded border px-3 py-2 text-sm dark:border-slate-700 dark:bg-slate-900"
               />
             </div>

@@ -179,6 +179,15 @@ export function PharmacyDashboard({
     return () => { active = false; };
   }, [organization?.id, organization?.name, userRole]);
 
+  useEffect(() => {
+    const canUseMainTransferDesk = branchAccess?.some(
+      (branch) => branch.branch_id === "main" && branch.branch_role === "owner",
+    );
+    if (activeSection === "transfers" && canUseMainTransferDesk && activeBranchId !== "main") {
+      setActiveBranchId("main");
+    }
+  }, [activeSection, activeBranchId, branchAccess]);
+
   const currentSection: PharmacyTabId = isCashierOnly
     ? activeSection === "cashbook"
       ? "cashbook"

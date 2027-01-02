@@ -854,9 +854,9 @@ export default function App() {
           ? ["pharmacy:pos", "pharmacy:cashbook"]
           : []),
         ...(role === "owner" || role === "manager"
-          ? ["pharmacy:inventory", "pharmacy:clinical"]
+          ? ["pharmacy:inventory", "pharmacy:clinical", "pharmacy:reports"]
           : []),
-        ...(role === "owner" ? ["pharmacy:settings", "audit"] : []),
+        ...(role === "owner" ? ["pharmacy:settings", "pharmacy:transfers", "audit"] : []),
         ...(role === "owner" || role === "manager" || role === "cashier"
           ? ["terms"]
           : []),
@@ -906,8 +906,10 @@ export default function App() {
               "electrical:sales",
               "electrical:cashbook",
               "electrical:settings",
+              "electrical:reports",
             ]
           : []),
+        ...(role === "owner" ? ["electrical:transfers"] : []),
         ...(role === "cashier"
           ? ["electrical:quotes", "electrical:sales", "electrical:cashbook"]
           : []),

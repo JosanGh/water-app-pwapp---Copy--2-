@@ -29,6 +29,7 @@ import {
   CalendarDays,
   ChartNoAxesCombined,
   UserCheck,
+  MessageSquare,
 } from "lucide-react";
 import {
   getRoleMeta,
@@ -47,11 +48,11 @@ import { isValidOfflinePin } from "../../lib/storage";
 
 const WATER_NAV_ITEMS = [
   { id: "dashboard", label: "Dashboard", icon: Factory },
-  { id: "workspace:payments", label: "Payments & Collections", icon: Wallet, roles: ["owner", "manager"] },
   { id: "warehouse", label: "Warehouse & Packing", icon: Warehouse },
   { id: "production", label: "Production Logs", icon: Droplets },
   { id: "sales", label: "Sales & Cash", icon: Wallet },
   { id: "reports", label: "Reports & Drivers", icon: FileBarChart },
+  { id: "workspace:payments", label: "Payments & Collections", icon: Wallet, roles: ["owner", "manager"] },
   { id: "admin", label: "Admin & Users", icon: KeyRound },
   { id: "audit", label: "Audit Trail", icon: ShieldCheck },
   { id: "workspace:branches", label: "Depots", icon: Network, roles: ["owner", "manager"] },
@@ -64,7 +65,6 @@ const WATER_NAV_ITEMS = [
 ];
 
 const SUPERMARKET_NAV_ITEMS = [
-  { id: "workspace:payments", label: "Payments & Collections", icon: Wallet, roles: ["owner", "manager"] },
   {
     id: "supermarket:pos",
     label: "POS Checkout",
@@ -89,6 +89,7 @@ const SUPERMARKET_NAV_ITEMS = [
     icon: BarChart3,
     roles: ["owner", "manager"],
   },
+  { id: "workspace:payments", label: "Payments & Collections", icon: Wallet, roles: ["owner", "manager"] },
   {
     id: "supermarket:settings",
     label: "Store & Team",
@@ -111,7 +112,6 @@ const SUPERMARKET_NAV_ITEMS = [
 ];
 
 const PHARMACY_NAV_ITEMS = [
-  { id: "workspace:payments", label: "Payments & Collections", icon: Wallet, roles: ["owner", "manager"] },
   ...(PRODUCTS.pharmacy.navItems || []).map((item) => ({
     ...item,
     icon:
@@ -126,7 +126,9 @@ const PHARMACY_NAV_ITEMS = [
               : item.id === "pharmacy:settings"
                 ? Settings2
                 : Pill,
-  })),
+  })).flatMap((item) => item.id === "pharmacy:settings"
+    ? [{ id: "workspace:payments", label: "Payments & Collections", icon: Wallet, roles: ["owner", "manager"] }, item]
+    : [item]),
   {
     id: "audit",
     label: "Audit Trail",
@@ -143,7 +145,6 @@ const PHARMACY_NAV_ITEMS = [
 ];
 
 const ELECTRICAL_NAV_ITEMS = [
-  { id: "workspace:payments", label: "Payments & Collections", icon: Wallet, roles: ["owner", "manager"] },
   {
     id: "electrical:pos",
     label: "Electrical Shop",
@@ -158,6 +159,7 @@ const ELECTRICAL_NAV_ITEMS = [
   },
   { id: "electrical:reports", label: "Branch Report", icon: FileText, roles: ["owner", "manager"] },
   { id: "electrical:transfers", label: "Main Transfer Desk", icon: Package, roles: ["owner"] },
+  { id: "workspace:payments", label: "Payments & Collections", icon: Wallet, roles: ["owner", "manager"] },
   {
     id: "audit",
     label: "Audit Trail",
@@ -381,6 +383,8 @@ export function BrandIcon({ name = "School", className = "h-4 w-4" }) {
     case "ChartNoAxesCombined":
       return <ChartNoAxesCombined className={className} />;
 
+    case "MessageSquare":
+      return <MessageSquare className={className} aria-hidden="true" />;
     default:
       return (
         <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" className={className} aria-hidden="true">
